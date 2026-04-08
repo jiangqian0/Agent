@@ -112,6 +112,46 @@ class SmartExtractor:
     def store(self):
         return self._mm.store
 
+    # ── 入口：从会话提取 ─────────────────────────────────────────────────────
+
+    def extract_from_session(self, session_id: str) -> List[Dict[str, Any]]:
+        """从会话中提取记忆。
+
+        Args:
+            session_id: 会话 ID
+
+        Returns:
+            新增的记忆条目列表
+        """
+        if not hasattr(self._mm, '_services'):
+            return []
+
+        session_mgr = self._mm._services.get("session")
+        if not session_mgr or not hasattr(session_mgr, 'get_session'):
+            return []
+
+        session = session_mgr.get_session(session_id)
+        if not session:
+            return []
+
+        messages = session_mgr.get_messages(session_id)
+        if not messages:
+            return []
+
+        all_entries = []
+        for msg in messages:
+            if msg.get('role') == 'user':
+                user_msg = msg.get('content', '')
+                tool_result = msg.get('tool_result', '')
+                entries = self.extract_from_conversation(
+                    user_message=user_msg,
+                    tool_result=tool_result,
+                    max_new_memories=2
+                )
+                all_entries.extend(entries)
+
+        return all_entries
+
     # ── 入口：主动提取 ─────────────────────────────────────────────────────
 
     def extract_from_conversation(

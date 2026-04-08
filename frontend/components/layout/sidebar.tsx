@@ -127,8 +127,14 @@ export function Sidebar({ className, onAgentChange, currentAgentSlug }: SidebarP
     <div className={cn("flex h-full flex-col border-r bg-card", className)}>
       {/* Header */}
       <div className="flex h-14 items-center gap-2 border-b px-4">
-        <Bot className="h-6 w-6 shrink-0 text-primary" />
-        <span className="font-semibold">AI Agent</span>
+        <Link
+          href="/dashboard"
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-md outline-none ring-offset-background hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring"
+          title="返回工作台"
+        >
+          <Bot className="h-6 w-6 shrink-0 text-primary" />
+          <span className="truncate font-semibold">AI Agent</span>
+        </Link>
         <Button
           variant="ghost"
           size="icon"
@@ -219,7 +225,7 @@ export function Sidebar({ className, onAgentChange, currentAgentSlug }: SidebarP
 
       {/* Session list */}
       <ScrollArea className="flex-1 px-3">
-        <div className="space-y-1">
+        <div className="space-y-1 h-full min-h-0">
           {filteredSessions.map((session) => (
             <div
               key={session.id}

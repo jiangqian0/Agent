@@ -36,10 +36,18 @@ class Agent:
         self.user_experience = ""
         self._custom_temperature: Optional[float] = None
 
+        # 每个 Agent 独立的文件目录（相对于 agents_dir）
+        self.agents_dir = os.path.join(os.path.dirname(__file__), "agents")
+        self.current_agent_slug = "main"  # 主 Agent 默认使用 main 目录
+
         self._load_docs()
         self._init_llm_client()
         self._init_mcp()
         self._start_session()
+
+    def _get_docs_dir(self) -> str:
+        """获取当前 Agent 的文档目录（独立空间）"""
+        return os.path.join(self.agents_dir, self.current_agent_slug)
 
     @property
     def current_session_id(self):
@@ -127,49 +135,57 @@ class Agent:
         print(f"[Agent] 已加载配置: name={self.name}, soul长度={len(self.soul)}")
 
     def reset_to_default_config(self):
+        """重置为主 Agent（main）的配置"""
         self.soul = ""
         self.user_profile = ""
         self.user_experience = ""
+        self.current_agent_slug = "main"  # 切回主 Agent 独立目录
         self._load_docs()
-        print("[Agent] 已重置为默认配置")
+        print("[Agent] 已重置为默认配置（main）")
 
     # ── 动态人格更新（运行时写文件 + 热更新）─────────────────────────────
 
     def update_soul(self, new_soul: str) -> bool:
-        """运行时更新 SOUL.md 并热加载。写入文件 → 更新内存 → 通知前端。"""
-        path = os.path.join(os.path.dirname(__file__), "SOUL.md")
+        """运行时更新 SOUL.md 并热加载。写入当前 Agent 独立目录 → 更新内存 → 通知前端。"""
+        docs_dir = self._get_docs_dir()
+        os.makedirs(docs_dir, exist_ok=True)
+        path = os.path.join(docs_dir, "SOUL.md")
         try:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(new_soul)
             self.soul = new_soul
             self._emit_persona_change("soul", new_soul)
-            print(f"[Agent] SOUL.md 已更新，长度={len(new_soul)}")
+            print(f"[Agent] SOUL.md 已更新到 {path}，长度={len(new_soul)}")
             return True
         except Exception as e:
             print(f"[Agent] 更新 SOUL.md 失败: {e}")
             return False
 
     def update_user_profile(self, new_profile: str) -> bool:
-        path = os.path.join(os.path.dirname(__file__), "USER.md")
+        docs_dir = self._get_docs_dir()
+        os.makedirs(docs_dir, exist_ok=True)
+        path = os.path.join(docs_dir, "USER.md")
         try:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(new_profile)
             self.user_profile = new_profile
             self._emit_persona_change("user_profile", new_profile)
-            print(f"[Agent] USER.md 已更新，长度={len(new_profile)}")
+            print(f"[Agent] USER.md 已更新到 {path}，长度={len(new_profile)}")
             return True
         except Exception as e:
             print(f"[Agent] 更新 USER.md 失败: {e}")
             return False
 
     def update_user_experience(self, new_exp: str) -> bool:
-        path = os.path.join(os.path.dirname(__file__), "USER_EXPERIENCE.md")
+        docs_dir = self._get_docs_dir()
+        os.makedirs(docs_dir, exist_ok=True)
+        path = os.path.join(docs_dir, "USER_EXPERIENCE.md")
         try:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(new_exp)
             self.user_experience = new_exp
             self._emit_persona_change("user_experience", new_exp)
-            print(f"[Agent] USER_EXPERIENCE.md 已更新，长度={len(new_exp)}")
+            print(f"[Agent] USER_EXPERIENCE.md 已更新到 {path}，长度={len(new_exp)}")
             return True
         except Exception as e:
             print(f"[Agent] 更新 USER_EXPERIENCE.md 失败: {e}")
@@ -187,17 +203,18 @@ class Agent:
             cls._persona_listeners.remove(callback)
 
     def _emit_persona_change(self, field: str, content: str):
+        """通知前端指定 Agent 的人格文件已变更"""
         for cb in self._persona_listeners:
             try:
-                cb(field, content)
+                cb(field, content, self.current_agent_slug)
             except Exception as e:
                 print(f"[Agent] persona listener 异常: {e}")
 
     # ── 文件加载 ─────────────────────────────────────────────────────
 
     def _load_docs(self):
-        """加载 SOUL.md, USER.md, USER_EXPERIENCE.md"""
-        docs_dir = os.path.join(os.path.dirname(__file__), ".")
+        """加载 SOUL.md, USER.md, USER_EXPERIENCE.md（从当前 Agent 的独立目录）"""
+        docs_dir = self._get_docs_dir()
 
         doc_files = {
             'soul': 'SOUL.md',
@@ -217,9 +234,9 @@ class Agent:
                             self.user_profile = content
                         elif key == 'user_experience':
                             self.user_experience = content
-                        print(f"[Agent] 加载 {filename} 成功")
+                        print(f"[Agent] 加载 {path} 成功")
                 else:
-                    print(f"[Agent] {filename} 不存在，跳过")
+                    print(f"[Agent] {path} 不存在，跳过")
             except Exception as e:
                 print(f"[Agent] 加载 {filename} 失败: {e}")
 
@@ -725,6 +742,7 @@ class Agent:
 
     def run(self, user_task: str, require_confirmation: callable = None) -> Dict[str, Any]:
         """运行 Agent 处理任务 - ReAct + Reflection 循环"""
+        self._load_docs()  # 每次对话前从文件热重载人格文件
         result = {
             "success": True,
             "user_task": user_task,
@@ -906,6 +924,7 @@ class Agent:
 
     def run_stream(self, user_task: str, require_confirmation: callable = None):
         """流式运行 Agent 处理任务 - ReAct + Reflection 循环"""
+        self._load_docs()  # 每次对话前从文件热重载人格文件
         self.memory.add_working(user_task, role='user')
         self.memory.save_session_message(
             session_id=self.current_session['id'],
@@ -1195,7 +1214,10 @@ def reset_agent() -> None:
 
 
 async def _load_agent_config_from_db(slug: str) -> dict | None:
-    """从数据库加载 AgentConfig，返回配置字典或 None。"""
+    """从数据库加载 AgentConfig，返回配置字典或 None。
+    
+    每个 Agent 优先从独立的目录空间（core/agents/{slug}/）读取人格文件。
+    """
     try:
         from sqlalchemy import select
         from app.db.session import AsyncSessionLocal
@@ -1212,27 +1234,22 @@ async def _load_agent_config_from_db(slug: str) -> dict | None:
             if not agent:
                 return None
 
-            # 优先从文件加载 soul（如果 config_path 存在）
-            soul = agent.soul or ""
-            if not soul and agent.config_path:
-                soul_path = os.path.join(agent.config_path, "soul.md")
-                if os.path.exists(soul_path):
-                    with open(soul_path, "r", encoding="utf-8") as f:
-                        soul = f.read()
+            # 计算 Agent 的独立目录
+            agent_dir = os.path.join(os.path.dirname(__file__), "agents", slug)
 
-            user_context = agent.user_context or ""
-            if not user_context and agent.config_path:
-                ctx_path = os.path.join(agent.config_path, "user-context.md")
-                if os.path.exists(ctx_path):
-                    with open(ctx_path, "r", encoding="utf-8") as f:
-                        user_context = f.read()
+            def load_doc_from_dir(doc_name: str, fallback_content: str = "") -> str:
+                """从 Agent 独立目录加载人格文件"""
+                if os.path.isdir(agent_dir):
+                    doc_path = os.path.join(agent_dir, doc_name)
+                    if os.path.exists(doc_path):
+                        with open(doc_path, "r", encoding="utf-8") as f:
+                            return f.read()
+                return fallback_content
 
-            user_experience = agent.user_experience or ""
-            if not user_experience and agent.config_path:
-                exp_path = os.path.join(agent.config_path, "user-experience.md")
-                if os.path.exists(exp_path):
-                    with open(exp_path, "r", encoding="utf-8") as f:
-                        user_experience = f.read()
+            # 优先从 Agent 独立目录读取（新版方式）
+            soul = load_doc_from_dir("SOUL.md", agent.soul or "")
+            user_context = load_doc_from_dir("USER.md", agent.user_context or "")
+            user_experience = load_doc_from_dir("USER_EXPERIENCE.md", agent.user_experience or "")
 
             return {
                 "name": agent.name,
@@ -1245,6 +1262,7 @@ async def _load_agent_config_from_db(slug: str) -> dict | None:
                 "bound_skills": agent.bound_skills or [],
                 "bound_mcp_tools": agent.bound_mcp_tools or [],
                 "enable_global_fallback": agent.enable_global_fallback,
+                "config_path": agent.config_path,
             }
     except Exception as e:
         print(f"[Agent] 从DB加载配置失败: {e}")

@@ -87,9 +87,10 @@ export function PersonaPanel({ agentSlug }: PersonaPanelProps) {
         try {
           const data = JSON.parse(e.data)
           if (data.type === "persona_change") {
-            // 人格文件已变更，重新拉取
-            setUpdated((v) => !v)
-            load()
+            // 仅当变更的 agent_slug 与当前面板一致时才刷新
+            if (data.agent_slug === agentSlug) {
+              load()
+            }
           }
         } catch {
           // ignore parse errors

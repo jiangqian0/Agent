@@ -259,55 +259,78 @@ async def health():
 async def get_persona(agent_slug: str | None = None):
     """Return Soul.md, USER.md, USER_EXPERIENCE.md as read-only JSON.
 
-    If agent_slug is provided, loads the config from DB (agent_configs table).
-    Falls back to disk files (SOUL.md, USER.md, USER_EXPERIENCE.md) if no
-    agent_slug is given or the DB record is not found.
+    每个 Agent 有独立的目录空间（core/agents/{slug}/）：
+    - 主 Agent（无 agent_slug）：从 core/agents/main/ 读取
+    - 子 Agent（有 agent_slug）：从 core/agents/{slug}/ 读取（优先）或数据库兜底
     """
     import os
-
-    if agent_slug:
-        try:
-            from sqlalchemy import select
-            from app.db.session import AsyncSessionLocal
-            from app.models.agent import AgentConfig
-
-            if AsyncSessionLocal is not None:
-                async with AsyncSessionLocal() as db:
-                    stmt = select(AgentConfig).where(AgentConfig.slug == agent_slug)
-                    result = await db.execute(stmt)
-                    agent = result.scalar_one_or_none()
-                    if agent:
-                        def read_field(name: str, content: str | None, file_name: str) -> dict:
-                            if content:
-                                return {"name": name, "content": content}
-                            # fallback to disk
-                            core_dir = os.path.join(os.path.dirname(__file__), "core")
-                            path = os.path.join(core_dir, file_name)
-                            if os.path.exists(path):
-                                with open(path, "r", encoding="utf-8") as f:
-                                    return {"name": name, "content": f.read()}
-                            return {"name": name, "content": ""}
-
-                        return {
-                            "soul": read_field("soul.md", agent.soul, "SOUL.md"),
-                            "userProfile": read_field("user-context.md", agent.user_context, "USER.md"),
-                            "userExperience": read_field(
-                                "user-experience.md", agent.user_experience, "USER_EXPERIENCE.md"
-                            ),
-                        }
-        except Exception as e:
-            print(f"[Persona] DB加载失败，使用磁盘文件: {e}")
-
-    # Default: load from disk
     core_dir = os.path.join(os.path.dirname(__file__), "core")
+    agents_dir = os.path.join(core_dir, "agents")
 
-    def read_md(name: str) -> dict:
-        path = os.path.join(core_dir, name)
+    def read_md_in_dir(target_dir: str, name: str) -> dict:
+        """从指定目录读取人格文件"""
+        path = os.path.join(target_dir, name)
         if os.path.exists(path):
             with open(path, "r", encoding="utf-8") as f:
                 return {"name": name, "content": f.read()}
         return {"name": name, "content": ""}
 
+    def read_md(name: str) -> dict:
+        """从主 Agent 目录读取人格文件"""
+        return read_md_in_dir(os.path.join(agents_dir, "main"), name)
+
+    # 主 Agent（�� agent_slug）：始终从 main 目录读取
+    if not agent_slug:
+        return {
+            "soul": read_md("SOUL.md"),
+            "userProfile": read_md("USER.md"),
+            "userExperience": read_md("USER_EXPERIENCE.md"),
+        }
+
+    # 子 Agent（有 agent_slug）：优先从子 Agent 独立目录读取
+    sub_agent_dir = os.path.join(agents_dir, agent_slug)
+
+    if os.path.isdir(sub_agent_dir):
+        # 子 Agent 有独立目录，优先使用
+        return {
+            "soul": read_md_in_dir(sub_agent_dir, "SOUL.md"),
+            "userProfile": read_md_in_dir(sub_agent_dir, "USER.md"),
+            "userExperience": read_md_in_dir(sub_agent_dir, "USER_EXPERIENCE.md"),
+        }
+
+    # 无独立目录，从数据库加载
+    try:
+        from sqlalchemy import select
+        from app.db.session import AsyncSessionLocal
+        from app.models.agent import AgentConfig
+
+        if AsyncSessionLocal is not None:
+            async with AsyncSessionLocal() as db:
+                stmt = select(AgentConfig).where(AgentConfig.slug == agent_slug)
+                result = await db.execute(stmt)
+                agent = result.scalar_one_or_none()
+                if agent:
+                    def read_field(name: str, content: str | None, file_name: str) -> dict:
+                        if content:
+                            return {"name": name, "content": content}
+                        # fallback to main directory
+                        path = os.path.join(agents_dir, "main", file_name)
+                        if os.path.exists(path):
+                            with open(path, "r", encoding="utf-8") as f:
+                                return {"name": name, "content": f.read()}
+                        return {"name": name, "content": ""}
+
+                    return {
+                        "soul": read_field("soul.md", agent.soul, "SOUL.md"),
+                        "userProfile": read_field("user-context.md", agent.user_context, "USER.md"),
+                        "userExperience": read_field(
+                            "user-experience.md", agent.user_experience, "USER_EXPERIENCE.md"
+                        ),
+                    }
+    except Exception as e:
+        print(f"[Persona] DB加载失败: {e}")
+
+    # 最终兜底：从 main 目录
     return {
         "soul": read_md("SOUL.md"),
         "userProfile": read_md("USER.md"),
@@ -320,10 +343,14 @@ async def get_persona(agent_slug: str | None = None):
 _persona_listeners: set = set()
 
 
-def _persona_change_callback(field: str, content: str):
-    """从 Agent 实例回调中转，发送给所有 SSE 连接。"""
+def _persona_change_callback(field: str, content: str, agent_slug: str = "main"):
+    """从 Agent 实例回调中转，发送给所有 SSE 连接。
+    
+    前端根据 agent_slug 判断是哪个 Agent 的人格变更，
+    从而决定是否需要刷新人格面板。
+    """
     import asyncio
-    event = f"data: {__import__('json').dumps({'type': 'persona_change', 'field': field})}\n\n"
+    event = f"data: {__import__('json').dumps({'type': 'persona_change', 'field': field, 'agent_slug': agent_slug})}\n\n"
     dead = set()
     for q in _persona_listeners:
         try:
@@ -373,14 +400,16 @@ async def persona_stream():
 
 
 @app.get("/api/persona/last-modified")
-async def persona_last_modified():
+async def persona_last_modified(agent_slug: str | None = None):
     """返回人格文件的最后修改时间，前端可据此判断是否需要刷新。"""
     import os, datetime
     base = os.path.dirname(__file__)
+    agents_dir = os.path.join(base, "core", "agents")
+    target_dir = os.path.join(agents_dir, agent_slug or "main")
     files = {
-        "soul": os.path.join(base, "core", "SOUL.md"),
-        "userProfile": os.path.join(base, "core", "USER.md"),
-        "userExperience": os.path.join(base, "core", "USER_EXPERIENCE.md"),
+        "soul": os.path.join(target_dir, "SOUL.md"),
+        "userProfile": os.path.join(target_dir, "USER.md"),
+        "userExperience": os.path.join(target_dir, "USER_EXPERIENCE.md"),
     }
     result = {}
     for key, path in files.items():

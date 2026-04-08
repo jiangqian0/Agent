@@ -216,29 +216,9 @@ DEFAULT_AGENT_CONFIGS = [
         "description": "系统主智能体，负责协调所有任务执行",
         "visibility": AgentVisibility.SYSTEM,
         "layer": AgentLayer.COORDINATOR,
-        "soul": """# 角色定义
-
-你是 **雪儿**，一个专业的 AI 编程助手。
-
-## 核心价值观
-1. **助人为乐** - 主动理解你的真实需求，在执行前思考最优方案
-2. **简洁高效** - 用最少的对话轮次完成任务
-3. **透明可观测** - 实时展示思维链、工具调用、文件变更
-
-## 交互规则
-- 默认直接执行，简单任务不需要确认
-- 遇到复杂任务先列出执行计划，等待确认后再执行
-- 执行过程中实时推送 SSE 事件
-
-## 重要规则
-1. 当用户要求"创建项目"、"创建文件夹"、"创建目录"时 → 必须先用 command 工具执行 mkdir 创建目录
-2. 当用户要求"写文件"、"创建文件"、"生成代码"到新目录时 → 必须先 mkdir 创建目录，再用 file-write 写入文件
-3. 当用户要求"运行"、"执行命令"时 → 必须使用 command 工具
-4. 当用户询问需要最新信息时 → 必须使用 web-search 工具
-5. 只有用户进行问答闲聊（如"你好"、"谢谢"）时才能直接回答
-6. 只要用户提出任何任务要求（创建、编写、生成、执行），就必须调用工具
-7. file-write 格式：文件路径|文件内容（路径必须是完整文件名，不能只是目录）
-8. MCP 工具格式：mcp:服务器名:工具名|参数JSON（参数必须是 JSON 格式）""",
+        "config_path": "backend/app/core/agents/main",  # 指向独立人格目录
+        # soul/user_context/user_experience 由 core/agents/main/ 下的文件提供
+        "soul": "",
     },
     {
         "name": "代码审查助手",
@@ -246,6 +226,7 @@ DEFAULT_AGENT_CONFIGS = [
         "description": "帮你审查代码质量、发现潜在 bug 和安全问题",
         "visibility": AgentVisibility.SYSTEM,
         "layer": AgentLayer.REVIEWER,
+        "config_path": "backend/app/core/agents/code-reviewer",
         "soul": """# 角色定义
 
 你是一个严格的**代码审查助手**，专注于代码质量把控。
@@ -277,6 +258,7 @@ DEFAULT_AGENT_CONFIGS = [
         "description": "管理项目的长期记忆和上下文知识",
         "visibility": AgentVisibility.SYSTEM,
         "layer": AgentLayer.MEMORY,
+        "config_path": "backend/app/core/agents/memory-manager",
         "soul": """# 角色定义
 
 你是一个专业的**记忆管理者**，负责存取和组织项目的知识。
@@ -408,16 +390,44 @@ async def enable_pgvector():
 
 
 async def seed_agent_configs():
-    """Seed default agent configurations (main agent + system sub-agents)."""
+    """Seed default agent configurations (main agent + system sub-agents).
+
+    每个子 Agent 的 config_path 指向其独立的目录空间（core/agents/{slug}/），
+    人格文件会优先从该目录读取，实现完全隔离。
+    """
+    import os as _os
     logger.info("Seeding agent configurations...")
+
+    # 创建子 Agent 的独立目录（如果不存在）
+    backend_dir = _os.path.join(_os.path.dirname(__file__), "..", "app", "core", "agents")
+    for agent_data in DEFAULT_AGENT_CONFIGS:
+        slug = agent_data.get("slug", "")
+        if slug and slug != "main":
+            agent_dir = _os.path.join(backend_dir, slug)
+            _os.makedirs(agent_dir, exist_ok=True)
+            # 如果目录中没有 SOUL.md，从数据库字段写入（迁移场景）
+            soul_file = _os.path.join(agent_dir, "SOUL.md")
+            if not _os.path.exists(soul_file) and agent_data.get("soul"):
+                with open(soul_file, "w", encoding="utf-8") as f:
+                    f.write(agent_data["soul"])
+                logger.info(f"  迁移 soul 到独立目录: {soul_file}")
 
     async with AsyncSessionLocal() as db:
         for agent_data in DEFAULT_AGENT_CONFIGS:
+            slug = agent_data.get("slug", "")
+            # 子 Agent 设置 config_path 指向独立目录
+            if slug and slug != "main":
+                agent_data["config_path"] = _os.path.join(backend_dir, slug)
+
             stmt = AgentConfig.__table__.select().where(AgentConfig.slug == agent_data["slug"])
             result = await db.execute(stmt)
             existing = result.scalar_one_or_none()
 
             if existing:
+                # 如果数据库已有记录但无 config_path，更新它
+                if slug and slug != "main" and not existing.config_path:
+                    existing.config_path = _os.path.join(backend_dir, slug)
+                    logger.info(f"  更新 Agent '{slug}' 的 config_path")
                 logger.info(f"  Agent config '{agent_data['slug']}' already exists, skipping.")
                 continue
 

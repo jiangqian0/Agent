@@ -43,9 +43,13 @@ def calculate_cost(tokens: int) -> float:
 
 
 async def _apply_agent_config(agent, agent_slug: str):
-    """根据 agent_slug 加载并应用 AgentConfig 到 agent 实例。"""
+    """根据 agent_slug 加载并应用 AgentConfig 到 agent 实例。
+    
+    同时切换 Agent 的独立目录空间，互不干扰。
+    """
     config = await _load_agent_config_from_db(agent_slug)
     if config:
+        agent.current_agent_slug = agent_slug  # 切换到子 Agent 的独立目录
         agent.load_config(config)
     else:
         print(f"[Chat] 未找到 AgentConfig: {agent_slug}，使用默认配置")

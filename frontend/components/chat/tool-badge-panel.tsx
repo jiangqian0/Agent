@@ -106,9 +106,16 @@ export function ToolBadgePanel({ role = "standard", className }: ToolBadgePanelP
             <div className="flex items-center justify-center h-16 text-xs text-muted-foreground">
               加载中…
             </div>
-          ) : allTools.map((tool) => (
-            <ToolRow key={`${tool.source}:${tool.name}`} tool={tool} />
-          ))}
+          ) : (
+            <>
+              {whitelist.skills.map((tool) => (
+                <ToolRow key={`skill:${tool.name}`} tool={{ ...tool, source: "skill" }} />
+              ))}
+              {whitelist.mcp_tools.map((tool) => (
+                <ToolRow key={`mcp:${tool.name}`} tool={{ ...tool, source: "mcp" }} />
+              ))}
+            </>
+          )}
         </div>
       </div>
     )
