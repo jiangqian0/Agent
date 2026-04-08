@@ -1,0 +1,25 @@
+name: search
+description: Web search skill. Supports searching via web search engines like Google, Bing, DuckDuckGo.
+version: "1.0.0"
+
+trigger_keywords:
+  - search
+  - 搜索
+  - 查找
+  - google
+  - bing
+
+trigger_patterns:
+  - "search.*"
+  - "搜索.*"
+  - "查找.*"
+
+required_tools: []
+
+mcp_servers: []
+
+danger_level: safe
+
+examples:
+  - "搜索 Python 教程"
+  - "google AI Agent"

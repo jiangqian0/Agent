@@ -1,0 +1,111 @@
+import { apiFetch, streamSSE } from "./client"
+import type {
+  Session,
+  ToolLog,
+  Memory,
+  FileChange,
+  Message,
+  ChatRequest,
+  StreamEvent,
+  ToolWhitelist,
+} from "@/lib/types"
+
+/** Raw session row from FastAPI (snake_case). */
+type SessionApiRow = {
+  id: string
+  title?: string | null
+  preview?: string | null
+  model?: string | null
+  status?: string
+  start_time?: number | null
+  created_at?: string | null
+  updated_at?: number | string | null
+  message_count?: number
+  task_count?: number
+  messages?: Message[]
+}
+
+function normalizeSession(row: SessionApiRow): Session {
+  const ts = row.start_time ?? row.created_at
+  const dateStr = typeof ts === "number"
+    ? new Date(ts).toISOString()
+    : ts ?? ""
+  return {
+    id: String(row.id),
+    title: row.title ?? row.preview ?? "新对话",
+    model: row.model ?? undefined,
+    status: row.status ?? "active",
+    messageCount: row.message_count,
+    createdAt: dateStr,
+    updatedAt: dateStr,
+  }
+}
+
+export const agentApi = {
+  listSessions: async () => {
+    const raw = await apiFetch<SessionApiRow[] | { sessions: SessionApiRow[]; total: number }>(
+      "/sessions"
+    )
+    if (Array.isArray(raw)) {
+      const sessions = raw.map(normalizeSession)
+      return { sessions, total: sessions.length }
+    }
+    const sessions = (raw.sessions ?? []).map(normalizeSession)
+    return { sessions, total: raw.total ?? sessions.length }
+  },
+  createSession: async (title?: string) => {
+    const row = await apiFetch<{ id: string }>("/sessions", {
+      method: "POST",
+      body: JSON.stringify(title != null ? { title } : {}),
+      headers: { "Content-Type": "application/json" },
+    })
+    return normalizeSession({ id: row.id, title: title ?? null })
+  },
+  getSession: async (sessionId: string) => {
+    const row = await apiFetch<SessionApiRow & { messages?: Message[] }>(`/sessions/${sessionId}`)
+    const { messages, ...rest } = row
+    return { ...normalizeSession(rest), messages: messages ?? [] }
+  },
+  deleteSession: (sessionId: string) =>
+    apiFetch<void>(`/sessions/${sessionId}`, {
+      method: "DELETE",
+    }),
+
+  chat: async function* (
+    request: ChatRequest,
+    onEvent: (event: StreamEvent) => void
+  ): AsyncGenerator<StreamEvent> {
+    const body = {
+      session_id: request.sessionId ?? undefined,
+      message: request.message,
+      model: request.model ?? undefined,
+      agent_slug: request.agentSlug ?? undefined,
+    }
+    yield* streamSSE("/chat/stream", body, onEvent)
+  },
+
+  getMessages: (sessionId: string, skip = 0, limit = 50) =>
+    apiFetch<{ messages: Message[]; total: number }>(
+      `/sessions/${sessionId}/messages?skip=${skip}&limit=${limit}`
+    ),
+  getToolLogs: (sessionId: string, skip = 0, limit = 50) =>
+    apiFetch<{ logs: ToolLog[]; total: number }>(
+      `/sessions/${sessionId}/tool-logs?skip=${skip}&limit=${limit}`
+    ),
+  getMemories: (sessionId: string, memoryType?: string) =>
+    apiFetch<{ memories: Memory[] }>(
+      `/sessions/${sessionId}/memories${memoryType ? `?memory_type=${memoryType}` : ""}`
+    ),
+  getFileChanges: (sessionId: string) =>
+    apiFetch<{ changes: FileChange[] }>(`/sessions/${sessionId}/file-changes`),
+
+  getPersona: (params?: string) =>
+    apiFetch<{
+      soul: { name: string; content: string }
+      userProfile: { name: string; content: string }
+      userExperience: { name: string; content: string }
+    }>(`/persona${params ?? ""}`),
+
+  getToolWhitelist: (role: string) =>
+    apiFetch<ToolWhitelist>(`/skills/whitelist?role=${encodeURIComponent(role)}`),
+}

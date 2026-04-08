@@ -1,0 +1,38 @@
+from pydantic import BaseModel, Field
+from typing import Optional, List, Any, Literal
+
+
+class Message(BaseModel):
+    role: Literal["user", "assistant", "system"]
+    content: str
+    timestamp: Optional[str] = None
+
+
+class ChatRequest(BaseModel):
+    message: str
+    session_id: Optional[str] = None
+    model: Optional[str] = None
+    stream: bool = False
+    agent_slug: Optional[str] = None  # 指定要使用的 Agent 配置（从 DB 加载人格/技能）
+
+
+class ToolCall(BaseModel):
+    tool: str
+    instruction: str
+    result: Optional[str] = None
+    success: bool = True
+
+
+class ChatResponse(BaseModel):
+    response: str
+    thought: Optional[str] = None
+    tool_used: Optional[str] = None
+    tool_result: Optional[str] = None
+    iterations: int = 0
+    session_id: str
+
+
+class ConfirmationRequest(BaseModel):
+    tool: str
+    instruction: str
+    session_id: Optional[str] = None

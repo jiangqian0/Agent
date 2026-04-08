@@ -1,0 +1,1251 @@
+import json
+import os
+import uuid
+import time
+from typing import List, Dict, Any, Optional
+from app.memory import MemoryManager
+
+
+class Agent:
+    """AI Agent 核心类 - ReAct + Reflection 推理模式"""
+
+    def __init__(self, name: str = "Assistant", model: str = "deepseek-chat"):
+        self.name = name
+        self.model = model
+        self.memory = MemoryManager()
+        self.client = None
+        self.skills_dir = os.path.join(os.path.dirname(__file__), "..", "skills")
+        self.current_session = None
+        self._interrupted = False
+        self._waiting_for_tool_confirm = False
+        self._pending_tool_action = None
+        self._tool_confirm_result = None
+        self.tool_log = []
+        self.file_changes = []
+        self.mcp_manager = None
+        self.mcp_tools = {}
+
+        self.config = {
+            'max_iterations': 10,
+            'reflection_depth': 3,
+            'confidence_threshold': 0.8
+        }
+
+        self.soul = ""
+        self.user_profile = ""
+        self.user_experience = ""
+        self._custom_temperature: Optional[float] = None
+
+        self._load_docs()
+        self._init_llm_client()
+        self._init_mcp()
+        self._start_session()
+
+    @property
+    def current_session_id(self):
+        return self.current_session['id'] if self.current_session else None
+
+    def switch_session(self, session_id: str) -> bool:
+        """切换到指定会话"""
+        session = self.memory.get_session(session_id)
+        if not session:
+            return False
+        self.current_session = session
+        self.memory.set_current_session(session_id)
+        return True
+
+    def interrupt(self):
+        """打断当前任务"""
+        self._interrupted = True
+
+    def reset_interrupt(self):
+        """重置中断标志"""
+        self._interrupted = False
+
+    def set_tool_waiting(self, tool: str, instruction: str):
+        """设置等待工具确认状态"""
+        self._waiting_for_tool_confirm = True
+        self._pending_tool_action = {"tool": tool, "instruction": instruction}
+        self._tool_confirm_result = None
+
+    def get_tool_confirm_status(self):
+        """获取工具确认状态"""
+        return {
+            "waiting": self._waiting_for_tool_confirm,
+            "pending": self._pending_tool_action,
+            "result": self._tool_confirm_result
+        }
+
+    def resolve_tool_confirm(self, result: dict):
+        """解决工具确认等待"""
+        self._tool_confirm_result = result
+        self._waiting_for_tool_confirm = False
+
+    def log_tool(self, tool: str, instruction: str, result: str, success: bool = True):
+        """记录工具执行日志"""
+        entry = {
+            'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
+            'tool': tool,
+            'instruction': instruction[:200] + '...' if len(instruction) > 200 else instruction,
+            'result': result[:500] + '...' if len(result) > 500 else result,
+            'success': success
+        }
+        self.tool_log.append(entry)
+        if len(self.tool_log) > 100:
+            self.tool_log = self.tool_log[-100:]
+
+    def get_tool_log(self) -> List[Dict]:
+        """获取工具执行日志"""
+        return self.tool_log
+
+    def clear_tool_log(self):
+        """清空工具执行日志"""
+        self.tool_log = []
+
+    def get_file_changes(self) -> List[Dict]:
+        """获取文件变更记录"""
+        return self.file_changes
+
+    def load_config(self, config: dict):
+        """动态加载 AgentConfig 配置，切换人格和技能。
+
+        当 chat 请求传入 agent_slug 时，从 DB 加载配置后调用此方法。
+        """
+        self.name = config.get("name", self.name)
+        self.soul = config.get("soul", self.soul)
+        self.user_profile = config.get("user_context", self.user_profile)
+        self.user_experience = config.get("user_experience", self.user_experience)
+
+        if config.get("model"):
+            self.model = config["model"]
+        if config.get("temperature") is not None:
+            # 暂存用户指定的温度（流式方法中用）
+            self._custom_temperature = config["temperature"]
+        if config.get("max_iterations") is not None:
+            self.config["max_iterations"] = config["max_iterations"]
+
+        print(f"[Agent] 已加载配置: name={self.name}, soul长度={len(self.soul)}")
+
+    def reset_to_default_config(self):
+        self.soul = ""
+        self.user_profile = ""
+        self.user_experience = ""
+        self._load_docs()
+        print("[Agent] 已重置为默认配置")
+
+    # ── 动态人格更新（运行时写文件 + 热更新）─────────────────────────────
+
+    def update_soul(self, new_soul: str) -> bool:
+        """运行时更新 SOUL.md 并热加载。写入文件 → 更新内存 → 通知前端。"""
+        path = os.path.join(os.path.dirname(__file__), "SOUL.md")
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(new_soul)
+            self.soul = new_soul
+            self._emit_persona_change("soul", new_soul)
+            print(f"[Agent] SOUL.md 已更新，长度={len(new_soul)}")
+            return True
+        except Exception as e:
+            print(f"[Agent] 更新 SOUL.md 失败: {e}")
+            return False
+
+    def update_user_profile(self, new_profile: str) -> bool:
+        path = os.path.join(os.path.dirname(__file__), "USER.md")
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(new_profile)
+            self.user_profile = new_profile
+            self._emit_persona_change("user_profile", new_profile)
+            print(f"[Agent] USER.md 已更新，长度={len(new_profile)}")
+            return True
+        except Exception as e:
+            print(f"[Agent] 更新 USER.md 失败: {e}")
+            return False
+
+    def update_user_experience(self, new_exp: str) -> bool:
+        path = os.path.join(os.path.dirname(__file__), "USER_EXPERIENCE.md")
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(new_exp)
+            self.user_experience = new_exp
+            self._emit_persona_change("user_experience", new_exp)
+            print(f"[Agent] USER_EXPERIENCE.md 已更新，长度={len(new_exp)}")
+            return True
+        except Exception as e:
+            print(f"[Agent] 更新 USER_EXPERIENCE.md 失败: {e}")
+            return False
+
+    _persona_listeners: list = []
+
+    @classmethod
+    def register_persona_listener(cls, callback):
+        cls._persona_listeners.append(callback)
+
+    @classmethod
+    def unregister_persona_listener(cls, callback):
+        if callback in cls._persona_listeners:
+            cls._persona_listeners.remove(callback)
+
+    def _emit_persona_change(self, field: str, content: str):
+        for cb in self._persona_listeners:
+            try:
+                cb(field, content)
+            except Exception as e:
+                print(f"[Agent] persona listener 异常: {e}")
+
+    # ── 文件加载 ─────────────────────────────────────────────────────
+
+    def _load_docs(self):
+        """加载 SOUL.md, USER.md, USER_EXPERIENCE.md"""
+        docs_dir = os.path.join(os.path.dirname(__file__), ".")
+
+        doc_files = {
+            'soul': 'SOUL.md',
+            'user_profile': 'USER.md',
+            'user_experience': 'USER_EXPERIENCE.md'
+        }
+
+        for key, filename in doc_files.items():
+            path = os.path.join(docs_dir, filename)
+            try:
+                if os.path.exists(path):
+                    with open(path, 'r', encoding='utf-8') as f:
+                        content = f.read()
+                        if key == 'soul':
+                            self.soul = content
+                        elif key == 'user_profile':
+                            self.user_profile = content
+                        elif key == 'user_experience':
+                            self.user_experience = content
+                        print(f"[Agent] 加载 {filename} 成功")
+                else:
+                    print(f"[Agent] {filename} 不存在，跳过")
+            except Exception as e:
+                print(f"[Agent] 加载 {filename} 失败: {e}")
+
+    def _init_llm_client(self):
+        """Initialize LLM client via the shared llm/client.py."""
+        try:
+            from app.llm.client import get_llm_client
+            self.client = get_llm_client()._client
+        except Exception as e:
+            print(f"[Agent] LLM 客户端初始化失败: {e}")
+
+    def _init_mcp(self):
+        """初始化 MCP 管理器和动态加载工具"""
+        try:
+            from app.mcp import get_mcp_manager
+            self.mcp_manager = get_mcp_manager()
+            print(f"[Agent] MCP 管理器初始化完成，已配置 {len(self.mcp_manager.servers)} 个服务器")
+        except Exception as e:
+            print(f"[Agent] MCP 初始化失败: {e}")
+
+    def _discover_mcp_tools(self):
+        """从配置的 MCP 服务器动态发现工具"""
+        if not self.mcp_manager:
+            return
+
+        self.mcp_tools = {}
+        for server_name, server in self.mcp_manager.servers.items():
+            if not server.enabled:
+                continue
+            print(f"[Agent] 发现 MCP 服务器: {server_name} ({server.server_type})")
+            self.mcp_tools[server_name] = server
+
+    def _get_mcp_tools_prompt(self) -> str:
+        """获取 MCP 工具列表用于提示"""
+        if not self.mcp_manager:
+            return ""
+
+        tools_list = self.mcp_manager.get_tools_for_prompt()
+        if tools_list == "无可用工具":
+            return ""
+
+        return f"\n\n# MCP 工具 (Model Context Protocol)\n{tools_list}\n\n提示：可以使用上述 MCP 工具来完成任务。格式：mcp:服务器名:工具名|参数JSON"
+
+    def _start_session(self):
+        """启动新会话"""
+        self.current_session = self.memory.create_session()
+        self.memory.add_working(f"[会话开始] Session ID: {self.current_session['id']}", role='system')
+
+    def _get_skills_index(self) -> str:
+        """获取技能索引（使用新的 SkillEngine）"""
+        try:
+            from app.skills import get_skill_engine
+            engine = get_skill_engine()
+            return engine.get_all_skills_prompt()
+        except ImportError:
+            pass
+
+        skills_md_path = os.path.join(self.skills_dir, "SKILLS.md")
+        try:
+            if os.path.exists(skills_md_path):
+                with open(skills_md_path, 'r', encoding='utf-8') as f:
+                    return f.read()
+        except Exception as e:
+            print(f"[Agent] 读取技能索引失败: {e}")
+        return ""
+
+    def _get_skill_doc(self, skill_name: str) -> str:
+        """读取单个技能的完整文档"""
+        try:
+            from app.skills import get_skill_engine
+            engine = get_skill_engine()
+            return engine.get_skill_prompt(skill_name)
+        except ImportError:
+            pass
+
+        full_path = os.path.join(self.skills_dir, skill_name, "SKILL.md")
+        try:
+            if os.path.exists(full_path):
+                with open(full_path, 'r', encoding='utf-8') as f:
+                    return f.read()
+        except Exception as e:
+            print(f"[Agent] 读取技能文档失败: {e}")
+        return ""
+
+    def _get_triggered_skills(self, user_input: str) -> list:
+        """获取被用户输入触发的技能"""
+        try:
+            from app.skills import get_skill_engine
+            engine = get_skill_engine()
+            return engine.get_triggered_skills(user_input)
+        except ImportError:
+            return []
+
+    def _think(self, prompt: str, system_prompt: str = None) -> str:
+        """调用 LLM 思考"""
+        if not self.client:
+            return "[错误] LLM 客户端未初始化"
+
+        messages = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
+
+        temperature = self._custom_temperature if self._custom_temperature is not None else 0.5
+
+        try:
+            response = self.client.chat.completions.create(
+                model=self.model,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=4096
+            )
+            return response.choices[0].message.content.strip()
+        except Exception as e:
+            return f"[思考过程出错] {e}"
+
+    def _think_stream(self, prompt: str, system_prompt: str = None):
+        """流式调用 LLM"""
+        if not self.client:
+            yield "[错误] LLM 客户端未初始化"
+            return
+
+        messages = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
+
+        temperature = self._custom_temperature if self._custom_temperature is not None else 0.5
+
+        try:
+            stream = self.client.chat.completions.create(
+                model=self.model,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=4096,
+                stream=True
+            )
+            for chunk in stream:
+                if chunk.choices[0].delta.content:
+                    yield chunk.choices[0].delta.content
+        except Exception as e:
+            yield f"[思考过程出错] {e}"
+
+    def _think_with_context(self, task: str, context: Dict[str, Any]) -> str:
+        """带上下文的思考"""
+        prompt = f"""
+## 任务
+{task}
+
+## 相关记忆
+{context.get('memories', '无')}
+
+## 失败教训
+{context.get('failures', '无')}
+
+## 当前对话
+{context.get('working', '')}
+
+请分析任务，结合相关记忆和教训，给出你的决策。
+"""
+        return self._think(prompt)
+
+    def _retrieve_memories(self, query: str, limit: int = 5) -> str:
+        """检索相关记忆"""
+        memories = self.memory.retrieve(query, limit)
+        if not memories:
+            return "无相关记忆"
+
+        result = "[相关记忆]\n"
+        for m in memories:
+            result += f"- [{m.get('source_type', 'unknown')}] {m.get('content', '')[:80]}...\n"
+        return result
+
+    def _get_failures(self, limit: int = 3) -> str:
+        """获取相关失败教训"""
+        failures = self.memory.get_recent_failures(limit)
+        if not failures:
+            return "无相关失败教训"
+
+        result = "[相关失败教训]\n"
+        for f in failures:
+            result += f"- {f.get('reflection', '')[:80]}...\n"
+        return result
+
+    def _parse_json_response(self, text: str) -> Dict[str, Any]:
+        """解析 JSON 响应"""
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            result = {"thought": "", "tool": "无", "instruction": "", "confidence": 0.5}
+            lines = [line.strip() for line in text.split('\n') if line.strip()]
+            for line in lines:
+                if line.startswith("工具："):
+                    result["tool"] = line.replace("工具：", "").strip()
+                elif line.startswith("指令："):
+                    result["instruction"] = line.replace("指令：", "").strip()
+                elif line.startswith("置信度："):
+                    try:
+                        result["confidence"] = float(line.replace("置信度：", "").strip())
+                    except ValueError:
+                        pass
+            return result
+
+    def _is_dangerous_operation(self, tool_name: str, instruction: str) -> bool:
+        """判断是否为危险操作"""
+        dangerous_patterns = [
+            ('rm', '-rf'), ('delete', 'force'), ('drop', 'table'),
+            ('format', 'disk'), ('shutdown'), ('reboot'),
+            ('chmod', '777'), ('chown', 'root')
+        ]
+
+        instruction_lower = instruction.lower()
+        for pattern in dangerous_patterns:
+            if all(p in instruction_lower for p in pattern):
+                return True
+
+        dangerous_tools = ['rm', 'del', 'format', 'drop', 'shutdown']
+        return any(tool.lower() in instruction_lower for tool in dangerous_tools)
+
+    def _execute_skill(self, skill_name: str, instruction: str) -> tuple[str, bool, bool]:
+        """执行技能。
+
+        Returns:
+            (result, is_dangerous, needs_confirm)
+        """
+        skill_lower = skill_name.lower()
+
+        if skill_lower.startswith("mcp:"):
+            result, is_dangerous = self._execute_mcp_tool(skill_lower, instruction)
+            self.log_tool(skill_name, instruction, result, not is_dangerous and not result.startswith("[错误]"))
+            return result, is_dangerous, False
+
+        if self.mcp_manager and skill_name in self.mcp_manager.tools:
+            result, is_dangerous = self._execute_mcp_by_name(skill_name, instruction)
+            self.log_tool(skill_name, instruction, result, not is_dangerous and not result.startswith("[错误]"))
+            return result, is_dangerous, False
+
+        exec_result = self._execute_skill_via_engine(skill_name, instruction)
+        if exec_result is not None:
+            result, is_dangerous, needs_confirm = exec_result
+            self.log_tool(skill_name, instruction, result, not is_dangerous and not result.startswith("[错误]"))
+            return result, is_dangerous, needs_confirm
+
+        result = f"[系统] 未知技能：{skill_name}"
+        self.log_tool(skill_name, instruction, result, False)
+        return result, False, False
+
+    def _execute_skill_via_engine(self, skill_name: str, instruction: str) -> Optional[tuple[str, bool, bool]]:
+        """通过 SkillEngine 执行技能。
+
+        Returns:
+            (result, is_dangerous, needs_user_confirm) 或 None（未找到）
+        """
+        try:
+            from app.skills import get_skill_engine
+            engine = get_skill_engine()
+            print(f"[DEBUG] SkillEngine loaded, skills: {list(engine.skills.keys())}")
+            print(f"[DEBUG] has_executor('{skill_name}'): {engine.has_executor(skill_name)}")
+            if engine.has_executor(skill_name):
+                exec_result = engine.execute_skill(skill_name, instruction)
+                print(f"[DEBUG] execute_skill result: {exec_result}")
+                if exec_result.get("success"):
+                    return exec_result.get("result", ""), False, False
+                elif exec_result.get("needs_user_confirm"):
+                    dangerous = exec_result.get("dangerous_pattern", "")
+                    return (
+                        f"[⚠️ 危险命令确认] 检测到危险模式 '{dangerous}'，命令：{instruction}\n\n请在UI中确认是否执行。",
+                        True,
+                        True,
+                    )
+                else:
+                    error = exec_result.get("error", "Unknown error")
+                    return f"[Skill执行失败] {error}", True, False
+        except ImportError as e:
+            print(f"[Agent] SkillEngine ImportError: {e}")
+            pass
+        except Exception as e:
+            print(f"[Agent] SkillEngine 执行错误: {e}")
+        return None
+
+    def _execute_file_write(self, instruction: str) -> tuple[str, bool]:
+        """执行文件写入"""
+        try:
+            if '|' not in instruction:
+                return "[文件写入] 格式错误，请使用：文件路径|内容", False
+
+            parts = instruction.split('|', 1)
+            file_path = parts[0].strip()
+            content = parts[1].strip() if len(parts) > 1 else ""
+
+            file_path = os.path.expanduser(file_path)
+
+            if not os.path.isabs(file_path):
+                return "[文件写入] 请使用绝对路径", False
+
+            target_dir = os.path.dirname(file_path)
+            if not target_dir:
+                target_dir = os.path.dirname(file_path.rstrip('/\\'))
+
+            if target_dir and not os.path.exists(target_dir):
+                os.makedirs(target_dir, exist_ok=True)
+
+            old_content = None
+            if os.path.exists(file_path) and not os.path.isdir(file_path):
+                with open(file_path, 'r', encoding='utf-8') as f:
+                    old_content = f.read()
+
+            if os.path.isdir(file_path):
+                return f"[错误] 路径是目录，请指定文件名，如：{file_path}/文件名", False
+
+            with open(file_path, 'w', encoding='utf-8') as f:
+                f.write(content)
+
+            from datetime import datetime
+            self.file_changes.append({
+                "path": file_path,
+                "action": "create" if old_content is None else "modify",
+                "old_content": old_content,
+                "new_content": content,
+                "timestamp": datetime.now().isoformat(),
+            })
+
+            return f"[成功] 文件已保存到：{file_path}", False
+        except PermissionError:
+            return "[错误] 权限不足，请检查路径或尝试其他位置", False
+        except Exception as e:
+            return f"[错误] 写入失败：{str(e)}", False
+
+    def _execute_command(self, instruction: str) -> tuple[str, bool]:
+        """执行命令行"""
+        import subprocess
+        import os
+        dangerous = self._is_dangerous_operation("command", instruction)
+
+        cmd = instruction
+        if os.name == 'nt':
+            cmd = instruction.replace('ls -la', 'dir /a')
+            cmd = cmd.replace('ls -l', 'dir')
+            cmd = cmd.replace('ls ', 'dir ')
+            cmd = cmd.replace('cat ', 'type ')
+            cmd = cmd.replace('&&', '&')
+            cmd = cmd.replace('||', '|')
+            cmd = cmd.replace('rm ', 'del /f ')
+            cmd = cmd.replace('rmdir ', 'rmdir /s /q ' if 'rmdir' in cmd else cmd)
+
+        try:
+            result = subprocess.run(
+                cmd,
+                shell=True,
+                capture_output=True,
+                timeout=30
+            )
+            stdout = result.stdout.decode('utf-8', errors='replace') if result.stdout else ''
+            stderr = result.stderr.decode('utf-8', errors='replace') if result.stderr else ''
+            output = stdout if stdout else stderr
+            if not output.strip():
+                output = "[命令执行成功，无输出]"
+            return output, dangerous
+        except subprocess.TimeoutExpired:
+            return "[错误] 命令执行超时（30秒）", False
+        except Exception as e:
+            return f"[错误] {str(e)}", False
+
+    def _execute_web_search(self, instruction: str) -> tuple[str, bool]:
+        """执行网页搜索"""
+        try:
+            import requests
+            response = requests.get(
+                "https://api.duckduckgo.com/",
+                params={"q": instruction, "format": "json"},
+                timeout=10
+            )
+            data = response.json()
+            if data.get("AbstractText"):
+                return data["AbstractText"][:500], False
+            elif data.get("RelatedTopics"):
+                topics = [t.get("Text", "") for t in data["RelatedTopics"][:3] if t.get("Text")]
+                return " ".join(topics)[:500], False
+            return "[未找到相关结果]", False
+        except Exception as e:
+            return f"[搜索失败] {str(e)}", False
+
+    def _execute_mcp_tool(self, skill_lower: str, instruction: str) -> tuple[str, bool]:
+        """执行 MCP 工具调用"""
+        try:
+            parts = skill_lower.split(":", 2)
+            if len(parts) < 3:
+                return "[MCP 调用错误] 格式应为 mcp:服务器名:工具名|参数JSON", False
+
+            server_name = parts[1].strip()
+            tool_name = parts[2].strip()
+
+            params = {}
+            if "|" in instruction:
+                param_str = instruction.split("|", 1)[1].strip()
+                if param_str:
+                    try:
+                        params = json.loads(param_str)
+                    except json.JSONDecodeError:
+                        return f"[MCP 参数错误] JSON 解析失败: {param_str}", False
+
+            if not self.mcp_manager:
+                return "[MCP 错误] MCP 管理器未初始化", False
+
+            import asyncio
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            try:
+                result = loop.run_until_complete(
+                    self.mcp_manager.call_tool(tool_name, params)
+                )
+            finally:
+                loop.close()
+
+            if "error" in result:
+                return f"[MCP 执行错误] {result['error']}", True
+
+            content = result.get("content", result)
+            if isinstance(content, list):
+                content = "\n".join([c.get("text", str(c)) for c in content if c])
+            elif isinstance(content, dict):
+                content = json.dumps(content, ensure_ascii=False, indent=2)
+
+            return str(content)[:2000], False
+        except Exception as e:
+            return f"[MCP 执行异常] {str(e)}", True
+
+    def _execute_mcp_by_name(self, tool_name: str, instruction: str) -> tuple[str, bool]:
+        """直接通过工具名调用 MCP 工具"""
+        try:
+            params = {}
+            if "|" in instruction:
+                param_str = instruction.split("|", 1)[1].strip()
+                if param_str:
+                    try:
+                        params = json.loads(param_str)
+                    except json.JSONDecodeError:
+                        return f"[MCP 参数错误] JSON 解析失败: {param_str}", False
+
+            if not self.mcp_manager:
+                return "[MCP 错误] MCP 管理器未初始化", False
+
+            import asyncio
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            try:
+                result = loop.run_until_complete(
+                    self.mcp_manager.call_tool(tool_name, params)
+                )
+            finally:
+                loop.close()
+
+            if "error" in result:
+                return f"[MCP 执行错误] {result['error']}", True
+
+            content = result.get("content", result)
+            if isinstance(content, list):
+                content = "\n".join([c.get("text", str(c)) for c in content if c])
+            elif isinstance(content, dict):
+                content = json.dumps(content, ensure_ascii=False, indent=2)
+
+            return str(content)[:2000], False
+        except Exception as e:
+            return f"[MCP 执行异常] {str(e)}", True
+
+    def _reflect(self, task: str, thought: str, action: str, result: str) -> Dict[str, Any]:
+        """反思机制 - 分析执行结果"""
+        success_indicators = ['success', '完成', 'done', '成功', 'ok', 'correct', '[成功]', '[计算结果]']
+        failure_indicators = ['fail', 'error', '错误', '失败', 'wrong', 'incorrect', '[错误]', '[计算错误]']
+
+        result_lower = result.lower()
+        is_success = any(ind in result_lower for ind in success_indicators)
+        is_failure = any(ind in result_lower for ind in failure_indicators)
+
+        if is_success and not is_failure:
+            reflection = f"成功：{action[:50]} 达成了目标"
+            confidence_boost = 0.1
+        elif is_failure:
+            reflection = f"失败：{result[:80]}。需要调整方案重试。"
+            confidence_boost = -0.1
+        else:
+            reflection = f"不确定：{result[:80]}。需要进一步分析。"
+            confidence_boost = 0
+
+        return {
+            'is_success': is_success and not is_failure,
+            'reflection': reflection,
+            'confidence_boost': confidence_boost,
+            'needs_retry': is_failure
+        }
+
+    def _generate_response(self, user_task: str, thought: str, tool_used: str, tool_result: str, reflection: str) -> str:
+        """生成最终回复"""
+        prompt = f"""
+用户原始任务：{user_task}
+你的思考过程：{thought}
+工具执行结果：{tool_result}
+反思结果：{reflection}
+
+请生成一段完整的、对用户的最终回复，语言要自然友好。如果成功，简单说明即可。如果失败，说明原因并给出建议。
+"""
+        return self._think(prompt)
+
+    def run(self, user_task: str, require_confirmation: callable = None) -> Dict[str, Any]:
+        """运行 Agent 处理任务 - ReAct + Reflection 循环"""
+        result = {
+            "success": True,
+            "user_task": user_task,
+            "iterations": 0,
+            "thoughts": [],
+            "actions": [],
+            "results": [],
+            "reflections": [],
+            "react_trace": [],
+            "tool_used": None,
+            "tool_result": None,
+            "response": "",
+            "needs_confirmation": False,
+            "confirmation_info": None,
+            "error": None
+        }
+
+        self.memory.add_working(user_task, role='user')
+        self.memory.save_session_message(
+            session_id=self.current_session['id'],
+            role='user',
+            content=user_task
+        )
+        self.memory.increment_task_count(self.current_session['id'], success=False)
+
+        skills_index = self._get_skills_index()
+        mcp_tools_prompt = self._get_mcp_tools_prompt()
+
+        for iteration in range(self.config['max_iterations']):
+            if self._interrupted:
+                self._interrupted = False
+                return
+
+            result["iterations"] = iteration + 1
+
+            memories = self._retrieve_memories(user_task)
+            failures = self._get_failures()
+            working_context = self.memory.get_working_context()
+
+            context = {
+                'memories': memories,
+                'failures': failures,
+                'working': working_context
+            }
+
+            think_prompt = f"""
+# 角色定义 (SOUL.md)
+{self.soul}
+
+## 用户信息 (USER.md)
+{self.user_profile}
+
+## 交互规则 (USER_EXPERIENCE.md)
+{self.user_experience}
+
+# 可用技能
+{skills_index}
+{mcp_tools_prompt}
+
+## 重要规则：
+1. 当用户要求"创建项目"、"创建文件夹"、"创建目录"时 → 必须先用 command 工具执行 mkdir 创建目录
+2. 当用户要求"写文件"、"创建文件"、"生成代码"到新目录时 → 必须先 mkdir 创建目录，再用 file-write 写入文件
+3. 当用户要求"运行"、"执行命令"时 → 必须使用 command 工具
+4. 当用户询问需要最新信息时 → 必须使用 web-search 工具
+5. 只有用户进行问答闲聊（如"你好"、"谢谢"）时才能直接回答
+6. 只要用户提出任何任务要求（创建、编写、生成、执行），就必须调用工具
+7. file-write 格式：文件路径|文件内容（路径必须是完整文件名，不能只是目录）
+8. MCP 工具格式：mcp:服务器名:工具名|参数JSON（参数必须是 JSON 格式）
+
+{context['memories']}
+{context['failures']}
+
+## 当前对话
+{context['working']}
+
+用户的任务是：{user_task}
+
+请返回JSON格式（只返回JSON，不要其他内容）：
+{{"thought": "你的分析思考", "tool": "技能名或无", "instruction": "执行指令"}}
+"""
+            thought = self._think(think_prompt)
+            result["thoughts"].append(thought)
+            result["react_trace"].append({
+                "type": "think",
+                "content": thought,
+                "active": True
+            })
+
+            parsed = self._parse_json_response(thought)
+            tool_to_use = parsed.get("tool", "无").strip()
+            tool_instruction = parsed.get("instruction", "").strip()
+
+            if tool_to_use == "无" or not tool_to_use:
+                final_response = self._think(
+                    f"# 角色定义 (SOUL.md)\n{self.soul}\n\n## 用户信息 (USER.md)\n{self.user_profile}\n\n## 交互规则 (USER_EXPERIENCE.md)\n{self.user_experience}\n\n用户任务：{user_task}\n请直接回答。",
+                    self.soul
+                )
+                result["response"] = final_response
+                result["success"] = True
+                self.memory.add_working(final_response, role='assistant')
+                self.memory.save_session_message(
+                    session_id=self.current_session['id'],
+                    role='assistant',
+                    content=final_response,
+                    iterations=result["iterations"]
+                )
+                self.memory.increment_task_count(self.current_session['id'], success=True)
+                self.memory.extract_knowledge(self.current_session['id'])
+                break
+
+            tool_result, is_dangerous = self._execute_skill(tool_to_use, tool_instruction)
+            result["actions"].append(f"{tool_to_use}: {tool_instruction}")
+            result["results"].append(tool_result)
+            result["tool_used"] = tool_to_use
+            result["tool_result"] = tool_result
+            result["react_trace"].append({
+                "type": "act",
+                "content": f"{tool_to_use}: {tool_instruction}",
+                "active": False
+            })
+            result["react_trace"].append({
+                "type": "observe",
+                "content": tool_result[:100],
+                "active": False
+            })
+
+            reflection = self._reflect(user_task, thought, f"{tool_to_use}: {tool_instruction}", tool_result)
+            result["reflections"].append(reflection)
+            result["react_trace"].append({
+                "type": "reflect",
+                "content": reflection['reflection'],
+                "active": False
+            })
+
+            self.memory.save_reflection(
+                session_id=self.current_session['id'],
+                task=user_task,
+                thought=thought,
+                action=f"{tool_to_use}: {tool_instruction}",
+                result=tool_result,
+                reflection=reflection['reflection'],
+                success=reflection['is_success']
+            )
+
+            if reflection['is_success']:
+                final_response = self._generate_response(
+                    user_task, thought, tool_to_use, tool_result, reflection['reflection']
+                )
+                result["response"] = final_response
+                result["success"] = True
+                self.memory.add_working(final_response, role='assistant')
+                self.memory.save_session_message(
+                    session_id=self.current_session['id'],
+                    role='assistant',
+                    content=final_response,
+                    tool_used=tool_to_use,
+                    tool_result=tool_result,
+                    iterations=result["iterations"]
+                )
+                self.memory.increment_task_count(self.current_session['id'], success=True)
+                self.memory.extract_knowledge(self.current_session['id'])
+                break
+            elif iteration >= self.config['max_iterations'] - 1:
+                result["response"] = f"[抱歉] 经过 {iteration + 1} 次尝试后仍未能完成任务。\n\n最后的结果是：{tool_result[:200]}\n\n建议：您可以尝试简化任务或提供更具体的信息。"
+                result["success"] = False
+                result["error"] = "max iterations reached"
+                self.memory.add_working(result["response"], role='assistant')
+                self.memory.save_session_message(
+                    session_id=self.current_session['id'],
+                    role='assistant',
+                    content=result["response"],
+                    tool_used=tool_to_use if 'tool_to_use' in locals() else None,
+                    tool_result=tool_result,
+                    iterations=result["iterations"]
+                )
+                break
+
+        return result
+
+    def run_stream(self, user_task: str, require_confirmation: callable = None):
+        """流式运行 Agent 处理任务 - ReAct + Reflection 循环"""
+        self.memory.add_working(user_task, role='user')
+        self.memory.save_session_message(
+            session_id=self.current_session['id'],
+            role='user',
+            content=user_task
+        )
+        self.memory.increment_task_count(self.current_session['id'], success=False)
+
+        skills_index = self._get_skills_index()
+        mcp_tools_prompt = self._get_mcp_tools_prompt()
+
+        for iteration in range(self.config['max_iterations']):
+            if self._interrupted:
+                self._interrupted = False
+                yield "{\"type\": \"stopped\", \"reason\": \"用户中断\"}"
+                return
+
+            memories = self._retrieve_memories(user_task)
+            failures = self._get_failures()
+            working_context = self.memory.get_working_context()
+
+            context = {
+                'memories': memories,
+                'failures': failures,
+                'working': working_context
+            }
+
+            think_prompt = f"""
+# 角色定义 (SOUL.md)
+{self.soul}
+
+## 用户信息 (USER.md)
+{self.user_profile}
+
+## 交互规则 (USER_EXPERIENCE.md)
+{self.user_experience}
+
+# 可用技能
+{skills_index}
+{mcp_tools_prompt}
+
+## 重要规则：
+1. 当用户要求"创建项目"、"创建文件夹"、"创建目录"时 → 必须先用 command 工具执行 mkdir 创建目录
+2. 当用户要求"写文件"、"创建文件"、"生成代码"到新目录时 → 必须先 mkdir 创建目录，再用 file-write 写入文件
+3. 当用户要求"运行"、"执行命令"时 → 必须使用 command 工具
+4. 当用户询问需要最新信息时 → 必须使用 web-search 工具
+5. 只有用户进行问答闲聊（如"你好"、"谢谢"）时才能直接回答
+6. 只要用户提出任何任务要求（创建、编写、生成、执行），就必须调用工具
+7. file-write 格式：文件路径|文件内容（路径必须是完整文件名，不能只是目录）
+8. MCP 工具格式：mcp:服务器名:工具名|参数JSON（参数必须是 JSON 格式）
+
+{context['memories']}
+{context['failures']}
+
+## 当前对话
+{context['working']}
+
+用户的任务是：{user_task}
+
+请返回JSON格式（只返回JSON，不要其他内容）：
+{{"thought": "你的分析思考", "tool": "技能名或无", "instruction": "执行指令"}}
+"""
+            thought = ""
+            for chunk in self._think_stream(think_prompt):
+                thought += chunk
+                yield f"{{\"type\": \"thinking\", \"content\": {json.dumps(chunk)}, \"timestamp\": \"{time.strftime('%Y-%m-%dT%H:%M:%S')}\"}}"
+
+            parsed = self._parse_json_response(thought)
+            tool_to_use = parsed.get("tool", "无").strip()
+            tool_instruction = parsed.get("instruction", "").strip()
+
+            if tool_to_use == "无" or not tool_to_use:
+                final_response = ""
+                for chunk in self._think_stream(
+                    f"# 角色定义 (SOUL.md)\n{self.soul}\n\n## 用户信息 (USER.md)\n{self.user_profile}\n\n## 交互规则 (USER_EXPERIENCE.md)\n{self.user_experience}\n\n用户任务：{user_task}\n请直接回答。",
+                    self.soul
+                ):
+                    final_response += chunk
+                    yield f"{{\"type\": \"content\", \"content\": {json.dumps(chunk)}, \"timestamp\": \"{time.strftime('%Y-%m-%dT%H:%M:%S')}\"}}"
+
+                self.memory.add_working(final_response, role='assistant')
+                self.memory.save_session_message(
+                    session_id=self.current_session['id'],
+                    role='assistant',
+                    content=final_response,
+                    iterations=iteration + 1
+                )
+                self.memory.increment_task_count(self.current_session['id'], success=True)
+                self.memory.extract_knowledge(self.current_session['id'])
+                yield f"{{\"type\": \"complete\", \"content\": {json.dumps(final_response)}, \"success\": true, \"iterations\": {iteration + 1}, \"timestamp\": \"{time.strftime('%Y-%m-%dT%H:%M:%S')}\"}}"
+                return
+
+            tool_result, is_dangerous, needs_confirm = self._execute_skill(tool_to_use, tool_instruction)
+            tool_call_event = '{"type": "tool_call", "content": "", "data": {"toolName": ' + json.dumps(tool_to_use) + ', "instruction": ' + json.dumps(tool_instruction) + ', "provider": "skill"}, "timestamp": "' + time.strftime('%Y-%m-%dT%H:%M:%S') + '"}'
+            tool_result_event = '{"type": "tool_result", "content": ' + json.dumps(tool_result[:500]) + ', "data": {"toolName": ' + json.dumps(tool_to_use) + ', "result": ' + json.dumps(tool_result[:500]) + ', "provider": "skill"}, "timestamp": "' + time.strftime('%Y-%m-%dT%H:%M:%S') + '"}'
+            yield tool_call_event
+            yield tool_result_event
+
+            # Emit file_change events for successful file-write results
+            if tool_to_use == "file-write" and tool_result.startswith("[成功]"):
+                ts = time.strftime('%Y-%m-%dT%H:%M:%S')
+                import re
+                path_match = re.search(r'([A-Za-z]:[\\\/][^\n:*?"<>|]+|/[^\n:*?"<>|]+)', tool_result)
+                if path_match:
+                    last_change = self.file_changes[-1] if self.file_changes else {}
+                    fc = {
+                        "type": "file_change",
+                        "content": "",
+                        "data": {
+                            "filePath": path_match.group(1),
+                            "changeType": last_change.get("action", "create"),
+                            "newContent": last_change.get("new_content"),
+                            "oldContent": last_change.get("old_content"),
+                        },
+                        "timestamp": ts,
+                    }
+                    yield json.dumps(fc)
+
+            # Emit confirmation request event for dangerous commands blocked by hook
+            if needs_confirm:
+                confirm_event = json.dumps({
+                    "type": "needs_confirmation",
+                    "content": "",
+                    "data": {
+                        "toolName": tool_to_use,
+                        "instruction": tool_instruction,
+                        "message": "此命令存在风险，需要您确认是否继续执行。",
+                    },
+                    "timestamp": time.strftime('%Y-%m-%dT%H:%M:%S'),
+                })
+                yield confirm_event
+
+                # Poll for user confirmation from the API (max ~30 seconds)
+                import time as _time
+                confirmed_at = None
+                for _ in range(60):
+                    _time.sleep(0.5)
+                    if self._interrupted:
+                        yield "{\"type\": \"stopped\", \"reason\": \"用户中断\"}"
+                        return
+                    if self._tool_confirm_result is not None:
+                        confirmed_at = self._tool_confirm_result
+                        break
+
+                if confirmed_at is None:
+                    # Timeout — treat as skipped
+                    result_text = "[超时] 确认超时，已跳过。"
+                    for chunk in self._think_stream(result_text, self.soul):
+                        yield f"{{\"type\": \"content\", \"content\": {json.dumps(chunk)}, \"timestamp\": \"{time.strftime('%Y-%m-%dT%H:%M:%S')}\"}}"
+                    self.memory.add_working(result_text, role='assistant')
+                    self.memory.save_session_message(
+                        session_id=self.current_session['id'],
+                        role='assistant',
+                        content=result_text,
+                        tool_used=tool_to_use,
+                        tool_result="[超时跳过]",
+                        iterations=iteration + 1,
+                    )
+                    yield f"{{\"type\": \"complete\", \"content\": {json.dumps(result_text)}, \"success\": false, \"error\": \"confirm_timeout\", \"timestamp\": \"{time.strftime('%Y-%m-%dT%H:%M:%S')}\"}}"
+                    self._tool_confirm_result = None
+                    self._waiting_for_tool_confirm = False
+                    return
+
+                if confirmed_at.get("skipped"):
+                    tool_result = confirmed_at.get("result", "[跳过]")
+                    tool_result_event = json.dumps({
+                        "type": "tool_result",
+                        "content": tool_result,
+                        "data": {"toolName": tool_to_use, "result": tool_result, "provider": "skill"},
+                        "timestamp": time.strftime('%Y-%m-%dT%H:%M:%S'),
+                    })
+                    yield tool_result_event
+                    result_text = "[跳过] 您选择了不执行危险命令。"
+                    for chunk in self._think_stream(result_text, self.soul):
+                        yield f"{{\"type\": \"content\", \"content\": {json.dumps(chunk)}, \"timestamp\": \"{time.strftime('%Y-%m-%dT%H:%M:%S')}\"}}"
+                    self.memory.add_working(result_text, role='assistant')
+                    self.memory.save_session_message(
+                        session_id=self.current_session['id'],
+                        role='assistant',
+                        content=result_text,
+                        tool_used=tool_to_use,
+                        tool_result=tool_result,
+                        iterations=iteration + 1,
+                    )
+                    yield f"{{\"type\": \"complete\", \"content\": {json.dumps(result_text)}, \"success\": false, \"error\": \"user_skipped\", \"timestamp\": \"{time.strftime('%Y-%m-%dT%H:%M:%S')}\"}}"
+                    self._tool_confirm_result = None
+                    self._waiting_for_tool_confirm = False
+                    return
+                else:
+                    tool_result = confirmed_at.get("result", tool_result)
+                    tool_result_event = json.dumps({
+                        "type": "tool_result",
+                        "content": tool_result[:500],
+                        "data": {"toolName": tool_to_use, "result": tool_result[:500], "provider": "skill"},
+                        "timestamp": time.strftime('%Y-%m-%dT%H:%M:%S'),
+                    })
+                    yield tool_result_event
+
+                self._tool_confirm_result = None
+                self._waiting_for_tool_confirm = False
+
+            reflection = self._reflect(user_task, thought, f"{tool_to_use}: {tool_instruction}", tool_result)
+            yield f"{{\"type\": \"thinking\", \"content\": {json.dumps(reflection['reflection'])}, \"timestamp\": \"{time.strftime('%Y-%m-%dT%H:%M:%S')}\"}}"
+            self.memory.save_reflection(
+                session_id=self.current_session['id'],
+                task=user_task,
+                thought=thought,
+                action=f"{tool_to_use}: {tool_instruction}",
+                result=str(tool_result)[:500] if isinstance(tool_result, str) else str(tool_result),
+                reflection=reflection['reflection'],
+                success=reflection['is_success']
+            )
+
+            if reflection['is_success']:
+                final_response = ""
+                for chunk in self._generate_response_stream(
+                    user_task, thought, tool_to_use, tool_result, reflection['reflection']
+                ):
+                    final_response += chunk
+                    yield f"{{\"type\": \"content\", \"content\": {json.dumps(chunk)}, \"timestamp\": \"{time.strftime('%Y-%m-%dT%H:%M:%S')}\"}}"
+
+                self.memory.add_working(final_response, role='assistant')
+                self.memory.save_session_message(
+                    session_id=self.current_session['id'],
+                    role='assistant',
+                    content=final_response,
+                    tool_used=tool_to_use,
+                    tool_result=tool_result,
+                    iterations=iteration + 1
+                )
+                self.memory.increment_task_count(self.current_session['id'], success=True)
+                yield f"{{\"type\": \"complete\", \"content\": {json.dumps(final_response)}, \"success\": true, \"iterations\": {iteration + 1}, \"timestamp\": \"{time.strftime('%Y-%m-%dT%H:%M:%S')}\"}}"
+                return
+            elif iteration >= self.config['max_iterations'] - 1:
+                result = f"[抱歉] 经过 {iteration + 1} 次尝试后仍未能完成任务。\n\n最后的结果是：{tool_result[:200]}\n\n建议：您可以尝试简化任务或提供更具体的信息。"
+                for chunk in self._think_stream(result, self.soul):
+                    yield f"{{\"type\": \"content\", \"content\": {json.dumps(chunk)}, \"timestamp\": \"{time.strftime('%Y-%m-%dT%H:%M:%S')}\"}}"
+                self.memory.add_working(result, role='assistant')
+                self.memory.save_session_message(
+                    session_id=self.current_session['id'],
+                    role='assistant',
+                    content=result,
+                    tool_used=tool_to_use,
+                    tool_result=tool_result,
+                    iterations=iteration + 1
+                )
+                yield f"{{\"type\": \"complete\", \"content\": {json.dumps(result)}, \"success\": false, \"error\": \"max iterations reached\", \"timestamp\": \"{time.strftime('%Y-%m-%dT%H:%M:%S')}\"}}"
+                return
+
+    def _generate_response_stream(self, user_task: str, thought: str, tool_used: str, tool_result: str, reflection: str):
+        """流式生成最终回复"""
+        prompt = f"""
+用户原始任务：{user_task}
+你的思考过程：{thought}
+工具执行结果：{tool_result}
+反思结果：{reflection}
+
+请生成一段完整的、对用户的最终回复，语言要自然友好。如果成功，简单说明即可。如果失败，说明原因并给出建议。
+"""
+        for chunk in self._think_stream(prompt):
+            yield chunk
+
+
+_agent_instance = None
+
+
+def get_agent() -> "Agent":
+    """
+    Get or create the global Agent singleton.
+    
+    The singleton pattern ensures:
+    - LLM client is only initialized once (avoids API key reload)
+    - MCP manager is only initialized once (avoids duplicate server discovery)
+    - Memory system shares the same session across all requests
+    - Tool log and file change history persists across calls
+    """
+    global _agent_instance
+    if _agent_instance is None:
+        _agent_instance = Agent()
+    return _agent_instance
+
+
+def reset_agent() -> None:
+    """Reset the agent singleton — useful for testing or re-initialization."""
+    global _agent_instance
+    _agent_instance = None
+
+
+async def _load_agent_config_from_db(slug: str) -> dict | None:
+    """从数据库加载 AgentConfig，返回配置字典或 None。"""
+    try:
+        from sqlalchemy import select
+        from app.db.session import AsyncSessionLocal
+        from app.models.agent import AgentConfig
+
+        if AsyncSessionLocal is None:
+            print(f"[Agent] 数据库未配置，跳过加载 AgentConfig: {slug}")
+            return None
+
+        async with AsyncSessionLocal() as db:
+            stmt = select(AgentConfig).where(AgentConfig.slug == slug)
+            result = await db.execute(stmt)
+            agent = result.scalar_one_or_none()
+            if not agent:
+                return None
+
+            # 优先从文件加载 soul（如果 config_path 存在）
+            soul = agent.soul or ""
+            if not soul and agent.config_path:
+                soul_path = os.path.join(agent.config_path, "soul.md")
+                if os.path.exists(soul_path):
+                    with open(soul_path, "r", encoding="utf-8") as f:
+                        soul = f.read()
+
+            user_context = agent.user_context or ""
+            if not user_context and agent.config_path:
+                ctx_path = os.path.join(agent.config_path, "user-context.md")
+                if os.path.exists(ctx_path):
+                    with open(ctx_path, "r", encoding="utf-8") as f:
+                        user_context = f.read()
+
+            user_experience = agent.user_experience or ""
+            if not user_experience and agent.config_path:
+                exp_path = os.path.join(agent.config_path, "user-experience.md")
+                if os.path.exists(exp_path):
+                    with open(exp_path, "r", encoding="utf-8") as f:
+                        user_experience = f.read()
+
+            return {
+                "name": agent.name,
+                "soul": soul,
+                "user_context": user_context,
+                "user_experience": user_experience,
+                "model": agent.model,
+                "temperature": agent.temperature,
+                "max_iterations": agent.max_iterations,
+                "bound_skills": agent.bound_skills or [],
+                "bound_mcp_tools": agent.bound_mcp_tools or [],
+                "enable_global_fallback": agent.enable_global_fallback,
+            }
+    except Exception as e:
+        print(f"[Agent] 从DB加载配置失败: {e}")
+        return None

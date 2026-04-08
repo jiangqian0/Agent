@@ -1,0 +1,28 @@
+name: file-write
+description: Write or create files with specific content. Supports any file type with proper encoding handling.
+version: "1.0.0"
+
+trigger_keywords:
+  - write
+  - 创建文件
+  - 写入文件
+  - 新建文件
+  - save
+  - 编辑
+
+trigger_patterns:
+  - "write.*file"
+  - "create.*file"
+  - "保存到"
+  - "写入"
+
+required_tools:
+  - file-write
+
+mcp_servers: []
+
+danger_level: warning
+
+examples:
+  - "创建 config.yaml 文件，内容是..."
+  - "把这段代码写入 utils.py"

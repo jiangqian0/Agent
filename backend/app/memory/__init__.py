@@ -1,0 +1,552 @@
+import time
+import uuid
+from typing import List, Dict, Any, Optional, Callable
+from dataclasses import dataclass
+
+from app.memory.events import EventBus, MemoryEventType, get_event_bus
+from app.memory.config import MemoryConfig
+
+
+class WorkingMemory:
+    def __init__(self, limit: Optional[int] = None):
+        self._memory: List[Dict[str, Any]] = []
+        self.limit = limit
+
+    def add(self, content: str, role: str = 'user') -> None:
+        self._memory.append({
+            'content': content,
+            'role': role,
+            'timestamp': int(time.time() * 1000)
+        })
+
+    def get_context(self, limit: int = 10) -> str:
+        recent = self._memory[-limit:] if len(self._memory) > limit else self._memory
+        if not recent:
+            return ""
+
+        context = "[当前对话]\n"
+        for entry in recent:
+            role = "用户" if entry.get('role') == 'user' else "助手"
+            content = entry['content']
+            context += f"{role}：{content[:100]}"
+            if len(content) > 100:
+                context += "...\n"
+            else:
+                context += "\n"
+        return context
+
+    def clear(self) -> None:
+        self._memory = []
+
+    def get_all(self) -> List[Dict[str, Any]]:
+        return self._memory.copy()
+
+    def __len__(self) -> int:
+        return len(self._memory)
+
+
+class WorkingMemoryService:
+    def __init__(self, config: MemoryConfig, event_bus: EventBus):
+        self.config = config
+        self.event_bus = event_bus
+        self._working_memory = WorkingMemory(config.working_memory_limit)
+
+    def add(self, content: str, role: str = 'user') -> None:
+        self._working_memory.add(content, role)
+        self.event_bus.emit(MemoryEventType.MEMORY_ADDED, {
+            'memory_type': 'working',
+            'content': content[:100],
+            'role': role
+        })
+
+    def get_context(self, limit: int = 10) -> str:
+        return self._working_memory.get_context(limit)
+
+    def clear(self) -> None:
+        self._working_memory.clear()
+        self.event_bus.emit(MemoryEventType.WORKING_MEMORY_CLEARED, {})
+
+    def get_all(self) -> List[Dict[str, Any]]:
+        return self._working_memory.get_all()
+
+    def should_compact(self) -> bool:
+        total_tokens = sum(len(entry['content']) // 2 for entry in self._working_memory.get_all())
+        threshold = self.config.compaction_threshold_percent * (128000 - 4096 - 13000)
+        return total_tokens >= threshold
+
+
+class SessionService:
+    def __init__(self, store, event_bus: EventBus):
+        self.store = store
+        self.event_bus = event_bus
+
+    def create(self, user_id: str = None) -> Dict[str, Any]:
+        session_id = str(uuid.uuid4())
+        now = int(time.time() * 1000)
+
+        session = {
+            'id': session_id,
+            'user_id': user_id,
+            'start_time': now,
+            'end_time': None,
+            'summary': None,
+            'task_count': 0,
+            'success_count': 0,
+            'is_processed': False
+        }
+
+        with self.store._get_conn() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                INSERT INTO sessions (id, user_id, start_time, end_time, summary, task_count, success_count, is_processed)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (session['id'], session['user_id'], session['start_time'], session['end_time'],
+                  session['summary'], session['task_count'], session['success_count'], 0))
+
+        self.event_bus.emit(MemoryEventType.SESSION_CREATED, {'session': session})
+        return session
+
+    def get(self, session_id: str) -> Optional[Dict[str, Any]]:
+        with self.store._get_conn() as conn:
+            cursor = conn.cursor()
+            cursor.execute('SELECT * FROM sessions WHERE id = ?', (session_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def end(self, session_id: str, summary: str = None) -> bool:
+        now = int(time.time() * 1000)
+        with self.store._get_conn() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                'UPDATE sessions SET end_time = ?, summary = ?, is_processed = 0 WHERE id = ?',
+                (now, summary, session_id))
+            success = cursor.rowcount > 0
+
+        if success:
+            self.event_bus.emit(MemoryEventType.SESSION_ENDED, {'session_id': session_id})
+        return success
+
+    def increment_task(self, session_id: str, success: bool = False) -> bool:
+        session = self.get(session_id)
+        if not session:
+            return False
+
+        updates = {'task_count': session['task_count'] + 1}
+        if success:
+            updates['success_count'] = session['success_count'] + 1
+
+        with self.store._get_conn() as conn:
+            cursor = conn.cursor()
+            set_clause = ', '.join(f"{k} = ?" for k in updates.keys())
+            values = list(updates.values()) + [session_id]
+            cursor.execute(f'UPDATE sessions SET {set_clause} WHERE id = ?', values)
+            return cursor.rowcount > 0
+
+    def get_stats(self) -> Dict[str, Any]:
+        with self.store._get_conn() as conn:
+            cursor = conn.cursor()
+            cursor.execute('SELECT COUNT(*) FROM sessions')
+            total = cursor.fetchone()[0] or 0
+            cursor.execute('SELECT SUM(task_count), SUM(success_count) FROM sessions')
+            row = cursor.fetchone()
+            tasks = row[0] if row else 0
+            success = row[1] if row else 0
+            rate = (success / tasks * 100) if tasks > 0 else 0
+            return {'total_sessions': total, 'total_tasks': tasks, 'total_success': success, 'success_rate': round(rate, 2)}
+
+    def save_message(
+        self,
+        session_id: str,
+        role: str,
+        content: str,
+        tool_used: str = None,
+        tool_result: str = None,
+        iterations: int = 0
+    ) -> str:
+        return self.store.save_session_message(session_id, role, content, tool_used, tool_result, iterations)
+
+    def get_messages(self, session_id: str) -> List[Dict[str, Any]]:
+        return self.store.get_session_messages(session_id)
+
+    def delete(self, session_id: str) -> bool:
+        with self.store._get_conn() as conn:
+            cursor = conn.cursor()
+            cursor.execute('DELETE FROM sessions WHERE id = ?', (session_id,))
+            cursor.execute('DELETE FROM session_messages WHERE session_id = ?', (session_id,))
+            return cursor.rowcount > 0
+
+    def list_sessions(self, limit: int = 50, offset: int = 0) -> List[Dict[str, Any]]:
+        with self.store._get_conn() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                'SELECT * FROM sessions ORDER BY start_time DESC LIMIT ? OFFSET ?',
+                (limit, offset)
+            )
+            rows = cursor.fetchall()
+            return [dict(row) for row in rows]
+
+
+class ReflectionService:
+    def __init__(self, store, event_bus: EventBus):
+        self.store = store
+        self.event_bus = event_bus
+
+    def save(
+        self,
+        session_id: str,
+        task: str,
+        thought: str,
+        action: str,
+        result: str,
+        reflection: str,
+        success: bool
+    ) -> str:
+        reflection_id = str(uuid.uuid4())
+        now = int(time.time() * 1000)
+
+        with self.store._get_conn() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                INSERT INTO reflections (id, session_id, task, thought, action, result, reflection, success, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (reflection_id, session_id, task, thought, action, result, reflection, 1 if success else 0, now))
+
+        self.event_bus.emit(MemoryEventType.REFLECTION_SAVED, {
+            'reflection_id': reflection_id,
+            'session_id': session_id,
+            'success': success
+        })
+
+        return reflection_id
+
+    def get_recent(self, limit: int = 20, only_failures: bool = False) -> List[Dict[str, Any]]:
+        with self.store._get_conn() as conn:
+            cursor = conn.cursor()
+            if only_failures:
+                cursor.execute(
+                    'SELECT * FROM reflections WHERE success = 0 ORDER BY created_at DESC LIMIT ?',
+                    (limit,))
+            else:
+                cursor.execute('SELECT * FROM reflections ORDER BY created_at DESC LIMIT ?', (limit,))
+            return [dict(row) for row in cursor.fetchall()]
+
+
+class RetrievalService:
+    def __init__(self, store, event_bus: EventBus):
+        self.store = store
+        self.event_bus = event_bus
+
+    def search(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
+        memories = self.store.search_memories(query=query, limit=limit)
+
+        for memory in memories:
+            self.store.increment_usage(memory['id'])
+            self.event_bus.emit(MemoryEventType.MEMORY_RETRIEVED, {'memory_id': memory['id']})
+
+        return memories
+
+    def save(self, memory: Dict[str, Any]) -> str:
+        memory_id = self.store.save_memory(memory)
+        self.event_bus.emit(MemoryEventType.MEMORY_ADDED, {'memory_id': memory_id, 'source': 'retrieval'})
+        return memory_id
+
+    def update_confidence(self, memory_id: str, success: bool) -> bool:
+        memory = self.store.get_memory(memory_id)
+        if not memory:
+            return False
+
+        current = memory.get('confidence', 0.5)
+        usage = memory.get('usage_count', 0)
+
+        if success:
+            new_confidence = min(1.0, current + (0.1 / (usage + 1)))
+        else:
+            new_confidence = max(0.0, current - 0.1)
+
+        result = self.store.update_memory(memory_id, {'confidence': new_confidence})
+
+        if result:
+            self.event_bus.emit(MemoryEventType.MEMORY_UPDATED, {'memory_id': memory_id, 'confidence': new_confidence})
+
+        return result
+
+
+class MemoryManager:
+    _instance = None
+
+    def __new__(cls, *args, **kwargs):
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+        return cls._instance
+
+    def __init__(self, db_path: str = None, project_id: str = "default"):
+        if hasattr(self, '_initialized'):
+            return
+
+        self._initialized = True
+        self._config = MemoryConfig(db_path=db_path, project_id=project_id)
+        self._event_bus = get_event_bus()
+
+        from app.memory.store import MemoryStore
+        self._store = MemoryStore(self._config.db_path)
+
+        self._services = {
+            'session': SessionService(self._store, self._event_bus),
+            'reflection': ReflectionService(self._store, self._event_bus),
+            'retrieval': RetrievalService(self._store, self._event_bus),
+            'working': WorkingMemoryService(self._config, self._event_bus),
+        }
+
+        self._persistent_memory = None
+        self._compaction = None
+        self._session_memory_manager = None
+        from app.memory.extraction import SmartExtractor
+        self._smart_extractor = SmartExtractor(self)
+
+        self._setup_event_handlers()
+
+    def _setup_event_handlers(self):
+        self._event_bus.subscribe(MemoryEventType.SESSION_ENDED, self._on_session_ended)
+
+    def _on_session_ended(self, event):
+        session_id = event.data.get('session_id')
+        if session_id and self._knowledge_extractor:
+            try:
+                self._knowledge_extractor.extract_from_session(session_id)
+            except Exception as e:
+                print(f"[MemoryManager] Knowledge extraction failed: {e}")
+
+    @property
+    def config(self) -> MemoryConfig:
+        return self._config
+
+    @property
+    def event_bus(self) -> EventBus:
+        return self._event_bus
+
+    @property
+    def store(self):
+        return self._store
+
+    @property
+    def persistent_memory(self):
+        if self._persistent_memory is None:
+            from app.memory.persistent_memory import PersistentMemoryManager
+            self._persistent_memory = PersistentMemoryManager(self._config.project_id)
+        return self._persistent_memory
+
+    @property
+    def compaction(self):
+        if self._compaction is None:
+            from app.memory.compaction import AutoCompaction, CompactionConfig
+            self._compaction = AutoCompaction(config=CompactionConfig())
+        return self._compaction
+
+    @property
+    def session_memory_manager(self):
+        if self._session_memory_manager is None:
+            from app.memory.session_memory import SessionMemoryManager, SessionMemoryConfig
+            self._session_memory_manager = SessionMemoryManager(config=SessionMemoryConfig())
+        return self._session_memory_manager
+
+    @property
+    def knowledge_extractor(self):
+        return self._smart_extractor
+
+    def add_working(self, content: str, role: str = 'user') -> None:
+        self._services['working'].add(content, role)
+
+    def get_working_context(self, limit: int = 10) -> str:
+        return self._services['working'].get_context(limit)
+
+    def clear_working(self) -> None:
+        self._services['working'].clear()
+
+    def create_session(self, user_id: str = None) -> Dict[str, Any]:
+        return self._services['session'].create(user_id)
+
+    def end_session(self, session_id: str, summary: str = None) -> bool:
+        return self._services['session'].end(session_id, summary)
+
+    def retrieve(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
+        return self._services['retrieval'].search(query, limit)
+
+    def save_reflection(
+        self,
+        session_id: str,
+        task: str,
+        thought: str,
+        action: str,
+        result: str,
+        reflection: str,
+        success: bool
+    ) -> str:
+        return self._services['reflection'].save(session_id, task, thought, action, result, reflection, success)
+
+    def get_recent_failures(self, limit: int = 5) -> List[Dict[str, Any]]:
+        return self._services['reflection'].get_recent(limit=limit, only_failures=True)
+
+    def increment_task_count(self, session_id: str, success: bool = False) -> bool:
+        return self._services['session'].increment_task(session_id, success)
+
+    def get_session(self, session_id: str) -> Optional[Dict[str, Any]]:
+        return self._services['session'].get(session_id)
+
+    def list_sessions(self, limit: int = 50, offset: int = 0) -> List[Dict[str, Any]]:
+        return self._services['session'].list_sessions(limit, offset)
+
+    def save_session_message(
+        self,
+        session_id: str,
+        role: str,
+        content: str,
+        tool_used: str = None,
+        tool_result: str = None,
+        iterations: int = 0
+    ) -> str:
+        return self._services['session'].save_message(session_id, role, content, tool_used, tool_result, iterations)
+
+    def get_session_messages(self, session_id: str) -> List[Dict[str, Any]]:
+        return self._services['session'].get_messages(session_id)
+
+    def delete_session(self, session_id: str) -> bool:
+        return self._services['session'].delete(session_id)
+
+    def save_memory(self, memory: Dict[str, Any]) -> str:
+        return self._services['retrieval'].save(memory)
+
+    def update_memory_confidence(self, memory_id: str, success: bool) -> bool:
+        return self._services['retrieval'].update_confidence(memory_id, success)
+
+    def should_compact(self) -> bool:
+        return self._services['working'].should_compact()
+
+    def compact_if_needed(self) -> Dict[str, Any]:
+        if not self.should_compact():
+            return {'triggered': False}
+
+        working = self._services['working'].get_all()
+        result = self.compaction.compact(working)
+
+        if result.success:
+            self._event_bus.emit(MemoryEventType.COMPACTION_TRIGGERED, {
+                'level': result.level,
+                'tokens_before': result.tokens_before,
+                'tokens_after': result.tokens_after
+            })
+
+        return {
+            'triggered': True,
+            'success': result.success,
+            'level': result.level,
+            'tokens_before': result.tokens_before,
+            'tokens_after': result.tokens_after,
+            'messages_kept': result.messages_kept
+        }
+
+    def update_session_memory(self, session_id: str, llm_callback=None) -> bool:
+        return self.session_memory_manager.update(session_id, self._services['working'].get_all(), llm_callback)
+
+    def should_update_session_memory(self, session_id: str) -> bool:
+        sm = self.session_memory_manager.get_or_create(session_id)
+        return sm.should_update(self._services['working'].get_all())
+
+    def get_session_memory_content(self, session_id: str) -> str:
+        return self.session_memory_manager.get_content(session_id)
+
+    def extract_knowledge(self, session_id: str = None) -> List[Dict[str, Any]]:
+        if session_id:
+            extracted = self.knowledge_extractor.extract_from_session(session_id)
+            for memory in extracted:
+                self.persistent_memory.add_memory(
+                    project_id=self._config.project_id,
+                    content=memory.get('content', ''),
+                    memory_type=memory.get('source_type', 'reference'),
+                    name=memory.get('id', '')[:20],
+                    description=memory.get('content', '')[:100],
+                    tags=memory.get('tags', []),
+                    confidence=memory.get('confidence', 0.5)
+                )
+            return extracted
+        return [{'extracted_count': 0}]
+
+    def add_persistent_memory(
+        self,
+        content: str,
+        memory_type: str,
+        name: str = None,
+        description: str = "",
+        tags: List[str] = None,
+        confidence: float = 0.7
+    ) -> Dict[str, Any]:
+        entry = self.persistent_memory.add_memory(
+            project_id=self._config.project_id,
+            content=content,
+            memory_type=memory_type,
+            name=name,
+            description=description,
+            tags=tags,
+            confidence=confidence
+        )
+        return {
+            'id': entry.id,
+            'name': entry.name,
+            'type': entry.memory_type,
+            'content': entry.content
+        }
+
+    def get_user_preferences(self) -> List[Dict[str, Any]]:
+        entries = self.persistent_memory.get_user_preferences(self._config.project_id)
+        return [{'id': e.id, 'name': e.name, 'content': e.content} for e in entries]
+
+    def get_feedback_memories(self) -> List[Dict[str, Any]]:
+        entries = self.persistent_memory.get_feedback(self._config.project_id)
+        return [{'id': e.id, 'name': e.name, 'content': e.content} for e in entries]
+
+    def cleanup_old_memories(self) -> int:
+        return self._store.cleanup_old_memories(
+            max_count=self._config.long_term_max,
+            forget_threshold=self._config.forget_threshold,
+            forget_days=self._config.forget_days,
+            forget_usage=self._config.forget_usage
+        )
+
+    def get_memory_stats(self) -> Dict[str, Any]:
+        store_stats = self._store.get_memory_stats()
+        session_stats = self._services['session'].get_stats()
+
+        pm_all = self.persistent_memory.get_all()
+
+        return {
+            'working_memory_count': len(self._services['working'].get_all()),
+            'store': store_stats,
+            'sessions': session_stats,
+            'persistent_memory': {
+                'total': len(pm_all),
+                'by_type': {
+                    mem_type: len([e for e in pm_all if e.memory_type == mem_type])
+                    for mem_type in ['user', 'feedback', 'project', 'reference']
+                }
+            },
+            'compaction': {
+                'consecutive_failures': self.compaction.state.consecutive_failures,
+                'is_compacting': self.compaction.state.is_compacting
+            }
+        }
+
+    def get_all_memories(self) -> Dict[str, Any]:
+        return self.get_memory_stats()
+
+    def search(self, query: str, limit: int = 10) -> List[Dict[str, Any]]:
+        return self.retrieve(query, limit)
+
+    def set_current_session(self, session_id: str) -> bool:
+        """设置当前会话"""
+        session = self.get_session(session_id)
+        if not session:
+            return False
+        self.clear_working()
+        messages = self.get_session_messages(session_id)
+        for msg in messages:
+            self.add_working(msg.get('content', ''), msg.get('role', 'user'))
+        return True

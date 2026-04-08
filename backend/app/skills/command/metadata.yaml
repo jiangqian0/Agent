@@ -1,0 +1,27 @@
+name: command
+description: Execute system command line commands. Supports shell commands, scripts, and system operations.
+version: "1.0.0"
+
+trigger_keywords:
+  - command
+  - 命令行
+  - 执行
+  - bash
+  - shell
+  - cmd
+
+trigger_patterns:
+  - "run.*command"
+  - "execute.*"
+  - "执行.*命令"
+
+required_tools:
+  - subprocess
+
+mcp_servers: []
+
+danger_level: warning
+
+examples:
+  - "执行 ls -la 命令"
+  - "运行 npm install"

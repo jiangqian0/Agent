@@ -1,0 +1,37 @@
+# ====================
+# Backend
+# ====================
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.coverage
+htmlcov/
+*.db
+*.sqlite3
+
+# Environment files (包含敏感信息)
+.env
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# ====================
+# Frontend (子目录已有 .gitignore，主要覆盖一些遗漏项)
+# ====================
+
+# ====================
+# 通用
+# ====================
+.DS_Store
+Thumbs.db
+*.log
