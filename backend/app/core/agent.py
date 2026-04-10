@@ -2,11 +2,48 @@ import json
 import os
 import uuid
 import time
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Generator
 from app.memory import MemoryManager
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [标准协议] 导入统一协议定义
+# ─────────────────────────────────────────────────────────────────────────────
+# from app.core.protocols import (
+#     AgentStatus,        # 生命周期状态（THINKING / TOOL_CALLING 等）
+#     AgentMessage,       # 统一消息格式
+#     ConfirmRequest,     # 确认请求
+#     ConfirmResponse,    # 确认响应
+#     AsyncStateManager,  # 异步状态管理器（Phase 1 重构目标）
+#     make_event,         # SSE 事件工厂函数
+#     make_tool_call_event,
+#     make_tool_result_event,
+#     make_complete_event,
+#     make_mode_selection_event,
+# )
+#
+# 使用示例（重构后）：
+#     from app.core.protocols import AgentStatus, AsyncStateManager
+#     state_manager = AsyncStateManager()
+#     state_manager.state = AgentStatus.THINKING
+#     response = await state_manager.wait_for_confirm(request)
 
 
 class Agent:
+    """
+    AI Agent 核心类 - ReAct + Reflection 推理模式。
+
+    实现了 IAgent 协议（见 protocols.py）。
+
+    生命周期状态流转：
+        IDLE → THINKING → TOOL_CALLING → WAITING_CONFIRM → THINKING → COMPLETE
+
+    属性遵循 IAgent 协议：
+        - name: Agent 名称
+        - role: Agent 角色描述（默认 "Assistant"）
+        - status: 当前运行状态（AgentStatus 枚举）
+        - tools: 可用工具列表（从 SkillEngine 动态获取）
+        - memory: MemoryManager 实例
+    """
     """AI Agent 核心类 - ReAct + Reflection 推理模式"""
 
     def __init__(self, name: str = "Assistant", model: str = "deepseek-chat"):
@@ -20,6 +57,7 @@ class Agent:
         self._waiting_for_tool_confirm = False
         self._pending_tool_action = None
         self._tool_confirm_result = None
+        self._mode_confirm_result = None
         self.tool_log = []
         self.file_changes = []
         self.mcp_manager = None
@@ -63,10 +101,6 @@ class Agent:
         return True
 
     def interrupt(self):
-        """打断当前任务"""
-        self._interrupted = True
-
-    def reset_interrupt(self):
         """重置中断标志"""
         self._interrupted = False
 
@@ -303,6 +337,32 @@ class Agent:
             print(f"[Agent] 读取技能索引失败: {e}")
         return ""
 
+    def _get_session_files(self) -> list:
+        """获取当前会话关联的上传文件列表"""
+        try:
+            import json
+            session_id = self.current_session['id']
+            session_files_dir = os.path.join(os.path.dirname(__file__), "..", "memory_files", "session_files")
+            map_path = os.path.join(session_files_dir, f"{session_id}_files.json")
+            if os.path.exists(map_path):
+                with open(map_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    return data.get("files", [])
+        except Exception as e:
+            print(f"[Agent] 读取会话文件列表失败: {e}")
+        return []
+
+    def _format_session_files_for_prompt(self) -> str:
+        """格式化会话文件列表供 prompt 使用"""
+        files = self._get_session_files()
+        if not files:
+            return ""
+        lines = ["\n## 当前会话上传的文件"]
+        for f in files:
+            lines.append(f"- {f.get('original_name', '未知')} → 路径: {f.get('stored_path', '')}")
+        lines.append("\n提示：使用技能处理文件时，可直接引用上述路径。")
+        return "\n".join(lines)
+
     def _get_skill_doc(self, skill_name: str) -> str:
         """读取单个技能的完整文档"""
         try:
@@ -484,7 +544,11 @@ class Agent:
         self.log_tool(skill_name, instruction, result, False)
         return result, False, False
 
-    def _execute_skill_via_engine(self, skill_name: str, instruction: str) -> Optional[tuple[str, bool, bool]]:
+    def _execute_skill_via_engine(
+        self,
+        skill_name: str,
+        instruction: str,
+    ) -> Optional[tuple[str, bool, bool]]:
         """通过 SkillEngine 执行技能。
 
         Returns:
@@ -741,7 +805,30 @@ class Agent:
         return self._think(prompt)
 
     def run(self, user_task: str, require_confirmation: callable = None) -> Dict[str, Any]:
-        """运行 Agent 处理任务 - ReAct + Reflection 循环"""
+        """
+        [IAgent 协议] 同步执行任务。
+
+        实现了 IAgent.run() 接口。
+
+        Args:
+            user_task: 用户输入的任务描述
+
+        Returns:
+            Dict，包含：
+            - success: bool
+            - response: str
+            - iterations: int
+            - thoughts: list[str]
+            - actions: list[str]
+            - tool_result: str
+            - needs_confirmation: bool
+            - confirmation_info: dict | None
+            - error: str | None
+
+        标准化待办：
+            - 使用 AsyncStateManager 替代实例变量轮询
+            - 使用 make_event_* 工厂函数
+        """
         self._load_docs()  # 每次对话前从文件热重载人格文件
         result = {
             "success": True,
@@ -768,8 +855,59 @@ class Agent:
         )
         self.memory.increment_task_count(self.current_session['id'], success=False)
 
-        skills_index = self._get_skills_index()
-        mcp_tools_prompt = self._get_mcp_tools_prompt()
+        # 模式选择逻辑 - 分析任务特征并决定是否需要确认
+        from app.core.mode_selector import ModeSelector, AgentMode
+        mode_selector = ModeSelector()
+        mode_decision = mode_selector.analyze_task(user_task)
+
+        # 如果需要多 Agent 模式，发送确认事件
+        if mode_decision.mode != AgentMode.SINGLE and mode_decision.confidence >= 0.3:
+            confirm_msg = mode_selector.format_confirmation_message(mode_decision)
+            mode_confirm_event = json.dumps({
+                "type": "mode_selection",
+                "content": "",
+                "data": {
+                    "mode": mode_decision.mode.value,
+                    "reason": mode_decision.reason,
+                    "confidence": mode_decision.confidence,
+                    "suggested_sub_agents": mode_decision.suggested_sub_agents,
+                    "team_members": mode_decision.team_members,
+                    "estimated_time_saved": mode_decision.estimated_time_saved,
+                    "message": confirm_msg,
+                },
+                "timestamp": time.strftime('%Y-%m-%dT%H:%M:%S'),
+            })
+            yield mode_confirm_event
+
+            # 等待用户确认（最多 60 秒）
+            import time as _time
+            mode_approved = None
+            for _ in range(120):  # 60秒超时
+                _time.sleep(0.5)
+                if self._interrupted:
+                    yield "{\"type\": \"stopped\", \"reason\": \"用户中断\"}"
+                    return
+                if self._mode_confirm_result is not None:
+                    mode_approved = self._mode_confirm_result
+                    self._mode_confirm_result = None
+                    break
+
+            if mode_approved is None or mode_approved == "rejected":
+                # 用户拒绝或超时，回退到 Single 模式
+                mode_decision.mode = AgentMode.SINGLE
+                yield json.dumps({
+                    "type": "mode_fallback",
+                    "content": "",
+                    "data": {"mode": "single", "reason": "用户取消多Agent模式，回退到单Agent执行"},
+                    "timestamp": time.strftime('%Y-%m-%dT%H:%M:%S'),
+                })
+            else:
+                yield json.dumps({
+                    "type": "mode_approved",
+                    "content": "",
+                    "data": {"mode": mode_decision.mode.value, "reason": "用户确认启动多Agent模式"},
+                    "timestamp": time.strftime('%Y-%m-%dT%H:%M:%S'),
+                })
 
         for iteration in range(self.config['max_iterations']):
             if self._interrupted:
@@ -801,6 +939,7 @@ class Agent:
 # 可用技能
 {skills_index}
 {mcp_tools_prompt}
+{self._format_session_files_for_prompt()}
 
 ## 重要规则：
 1. 当用户要求"创建项目"、"创建文件夹"、"创建目录"时 → 必须先用 command 工具执行 mkdir 创建目录
@@ -923,7 +1062,37 @@ class Agent:
         return result
 
     def run_stream(self, user_task: str, require_confirmation: callable = None):
-        """流式运行 Agent 处理任务 - ReAct + Reflection 循环"""
+        """
+        [IAgent 协议] 流式执行任务，yield SSE 事件字符串。
+
+        实现了 IAgent.run_stream() 接口。
+
+        这是推荐的主要执行入口，支持：
+            - 实时流式输出思考过程
+            - 工具调用状态推送
+            - 模式选择确认交互
+            - 多 Agent 协作事件
+
+        Args:
+            user_task: 用户输入的任务描述
+
+        Yields:
+            SSE 格式的事件字符串，JSON 序列化后以换行符结尾
+
+        产出的事件类型（遵循协议）：
+            - thinking: LLM 思考片段
+            - tool_call: 工具调用
+            - tool_result: 工具执行结果
+            - needs_confirmation: 需用户确认
+            - complete: 流结束
+            - mode_selection: 模式选择确认
+            - mode_approved: 模式已批准
+            - mode_fallback: 回退单 Agent
+
+        标准化待办：
+            - 使用 AsyncStateManager.wait_for_confirm() 替代 time.sleep 轮询
+            - 使用 protocols.make_event_* 工厂函数替代硬编码 JSON
+        """
         self._load_docs()  # 每次对话前从文件热重载人格文件
         self.memory.add_working(user_task, role='user')
         self.memory.save_session_message(
@@ -936,6 +1105,57 @@ class Agent:
         skills_index = self._get_skills_index()
         mcp_tools_prompt = self._get_mcp_tools_prompt()
 
+        # ── 多 Agent 模式分析与确认 ─────────────────────────────────────
+        from app.core.mode_selector import ModeSelector
+        selector = ModeSelector()
+        selection = selector.analyze_task(user_task)
+
+        if selection.mode.value != "single":
+            # yield 模式选择确认事件，等待前端用户决策
+            confirm_msg = selector.format_confirmation_message(selection)
+            yield json.dumps({
+                "type": "mode_selection",
+                "content": confirm_msg,
+                "data": {
+                    "mode": selection.mode.value,
+                    "reason": selection.reason,
+                    "confidence": selection.confidence,
+                    "suggestedSubAgents": selection.suggested_sub_agents,
+                    "teamMembers": selection.team_members,
+                    "estimatedTimeSaved": selection.estimated_time_saved,
+                },
+                "timestamp": time.strftime('%Y-%m-%dT%H:%M:%S')
+            }) + "\n"
+
+            # 轮询等待用户确认结果（最多等待 120 秒）
+            import time as _time
+            elapsed = 0
+            while self._mode_confirm_result is None and elapsed < 120:
+                _time.sleep(0.5)
+                elapsed += 0.5
+
+            result = self._mode_confirm_result
+            self._mode_confirm_result = None  # 重置标志
+
+            if result == "approved":
+                # 用户确认 → 进入多 Agent 协作模式
+                from app.core.multi_agent_orchestrator import MultiAgentOrchestrator
+                orchestrator = MultiAgentOrchestrator()
+                mode_info = {
+                    "mode": selection.mode.value,
+                    "suggested_sub_agents": selection.suggested_sub_agents,
+                    "team_members": selection.team_members,
+                    "estimated_time_saved": selection.estimated_time_saved,
+                }
+                for event in orchestrator.run_parallel(user_task, mode_info):
+                    yield event
+
+                self.memory.increment_task_count(self.current_session['id'], success=True)
+                self.memory.extract_knowledge(self.current_session['id'])
+                return
+            # else: 用户拒绝或超时 → 回退单 Agent 模式，继续下方循环
+
+        # ── 原 ReAct 主循环（单 Agent 模式）──────────────────────────────
         for iteration in range(self.config['max_iterations']):
             if self._interrupted:
                 self._interrupted = False
@@ -1018,7 +1238,11 @@ class Agent:
                 return
 
             tool_result, is_dangerous, needs_confirm = self._execute_skill(tool_to_use, tool_instruction)
-            tool_call_event = '{"type": "tool_call", "content": "", "data": {"toolName": ' + json.dumps(tool_to_use) + ', "instruction": ' + json.dumps(tool_instruction) + ', "provider": "skill"}, "timestamp": "' + time.strftime('%Y-%m-%dT%H:%M:%S') + '"}'
+            try:
+                instruction_params = json.loads(tool_instruction) if tool_instruction.startswith("{") else {"instruction": tool_instruction}
+            except:
+                instruction_params = {"instruction": tool_instruction}
+            tool_call_event = '{"type": "tool_call", "content": "", "data": {"toolName": ' + json.dumps(tool_to_use) + ', "params": ' + json.dumps(instruction_params) + ', "provider": "skill"}, "timestamp": "' + time.strftime('%Y-%m-%dT%H:%M:%S') + '"}'
             tool_result_event = '{"type": "tool_result", "content": ' + json.dumps(tool_result[:500]) + ', "data": {"toolName": ' + json.dumps(tool_to_use) + ', "result": ' + json.dumps(tool_result[:500]) + ', "provider": "skill"}, "timestamp": "' + time.strftime('%Y-%m-%dT%H:%M:%S') + '"}'
             yield tool_call_event
             yield tool_result_event

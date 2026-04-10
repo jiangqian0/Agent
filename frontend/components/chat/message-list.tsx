@@ -9,9 +9,10 @@ interface MessageListProps {
   messages: Message[]
   isStreaming: boolean
   onScroll?: () => void
+  onResend?: (content: string) => void
 }
 
-export function MessageList({ messages, isStreaming, onScroll }: MessageListProps) {
+export function MessageList({ messages, isStreaming, onScroll, onResend }: MessageListProps) {
   const bottomRef = React.useRef<HTMLDivElement>(null)
 
   React.useEffect(() => {
@@ -19,22 +20,40 @@ export function MessageList({ messages, isStreaming, onScroll }: MessageListProp
   }, [messages, isStreaming])
 
   return (
-    <ScrollArea className="h-full max-h-full px-4" onScroll={onScroll}>
-      <div className="mx-auto max-w-3xl space-y-1">
-        {messages.map((msg, idx) => (
-          <MessageItem
-            key={msg.id}
-            message={msg}
-            isStreaming={isStreaming && idx === messages.length - 1}
-          />
-        ))}
-        {isStreaming && messages.length === 0 && (
-          <div className="flex items-center justify-center py-12 text-muted-foreground text-sm">
-            助手正在思考...
+    <div className="flex flex-col h-full">
+      <ScrollArea className="flex-1 px-4" onScroll={onScroll}>
+        <div className="mx-auto max-w-3xl space-y-1">
+          {messages.map((msg, idx) => (
+            <MessageItem
+              key={msg.id}
+              message={msg}
+              isStreaming={isStreaming && idx === messages.length - 1}
+              onResend={onResend}
+            />
+          ))}
+          {isStreaming && messages.length === 0 && (
+            <div className="flex items-center justify-center py-12 text-muted-foreground text-sm">
+              助手正在思考…
+            </div>
+          )}
+          <div ref={bottomRef} />
+        </div>
+      </ScrollArea>
+
+      {/* 空状态欢迎卡片 */}
+      {messages.length === 0 && !isStreaming && (
+        <div className="shrink-0 flex flex-col items-center justify-center py-16 px-6 text-center space-y-3">
+          <div className="h-14 w-14 rounded-2xl bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center shadow-lg">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+            </svg>
           </div>
-        )}
-        <div ref={bottomRef} />
-      </div>
-    </ScrollArea>
+          <div>
+            <p className="text-base font-semibold text-foreground">有什么可以帮你的？</p>
+            <p className="text-sm text-muted-foreground mt-1">输入你的问题，AI 助手会尽力回答</p>
+          </div>
+        </div>
+      )}
+    </div>
   )
 }

@@ -4,6 +4,7 @@ import * as React from "react"
 import { useRouter } from "next/navigation"
 import { Sidebar } from "@/components/layout/sidebar"
 import { TopBar } from "@/components/layout/top-bar"
+import { ResizableSplitter } from "@/components/layout/resizable-splitter"
 import { useAuthStore } from "@/lib/stores/auth-store"
 import { useAgentStore } from "@/lib/stores/model-store"
 
@@ -21,16 +22,24 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   if (!isAuthenticated) return null
 
   return (
-    <div className="flex h-screen overflow-hidden bg-background">
+    <ResizableSplitter
+      direction="horizontal"
+      side="first"
+      defaultSize={240}
+      minSize={180}
+      maxSize={400}
+      className="h-screen overflow-hidden"
+      panel={
+        <div className="flex flex-col h-full overflow-hidden">
+          <TopBar className="h-12 border-b shrink-0 bg-card" />
+          <main className="flex-1 min-h-0 overflow-hidden">{children}</main>
+        </div>
+      }
+    >
       <Sidebar
-        className="hidden md:flex w-64 shrink-0"
         currentAgentSlug={currentAgentSlug}
         onAgentChange={setAgentSlug}
       />
-      <div className="flex flex-1 flex-col overflow-hidden">
-        <TopBar className="h-14 border-b shrink-0" />
-        <main className="flex min-h-0 flex-1 flex-col overflow-hidden">{children}</main>
-      </div>
-    </div>
+    </ResizableSplitter>
   )
 }

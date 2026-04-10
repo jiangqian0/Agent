@@ -193,6 +193,8 @@ export function ChatInput({ onSend, disabled, isStreaming }: ChatInputProps) {
               <span className="truncate max-w-[120px]">{att.name}</span>
               <span className="text-muted-foreground">{formatBytes(att.size)}</span>
               <button
+                type="button"
+                title="移除附件"
                 onClick={() => removeAttachment(att.id)}
                 className="ml-1 text-muted-foreground hover:text-destructive transition-colors"
               >
@@ -208,6 +210,8 @@ export function ChatInput({ onSend, disabled, isStreaming }: ChatInputProps) {
         <div className="flex items-end gap-1 shrink-0 pb-1">
           {/* 文件上传 */}
           <input
+            aria-label="添加附件"
+            title="添加附件"
             ref={fileInputRef}
             type="file"
             multiple
@@ -263,7 +267,7 @@ export function ChatInput({ onSend, disabled, isStreaming }: ChatInputProps) {
               : "输入消息，Shift+Enter 换行，添加附件..."
           }
           disabled={disabled || isStreaming}
-          className="min-h-[44px] max-h-[200px] resize-none py-2"
+          className="min-h-[44px] max-h-[200px] resize-none py-2 rounded-xl border-2 focus:border-primary/50 transition-soft"
           rows={1}
           style={{
             height: "auto",
@@ -278,12 +282,11 @@ export function ChatInput({ onSend, disabled, isStreaming }: ChatInputProps) {
           }}
         />
 
-        {/* 发送按钮 */}
         <Button
           type="submit"
           size="icon"
           disabled={!canSend}
-          className="shrink-0 h-[44px] w-[44px]"
+          className="shrink-0 h-[44px] w-[44px] rounded-xl bg-gradient-primary hover:opacity-90 shadow-soft hover:shadow-soft-lg transition-soft"
         >
           {isStreaming ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
         </Button>

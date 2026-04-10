@@ -55,7 +55,7 @@ _users_db: dict[str, dict] = {
         "id": "00000000-0000-0000-0000-000000000001",
         "username": "admin",
         "email": "admin@example.com",
-        "hashed_password": "$2b$12$fHhFSyIW.KhYEhygwmnkge2tL/Te0Da/vHXNqpHocxv.dFOT5lqyS",
+        "hashed_password": "$2b$12$ztMXzeITo2MPpdAs1nqdxe3Yg144goJLJJAXNQRrXmAoxGsQhCE1C",
         "full_name": "Admin User",
         "role": "super_admin",
         "is_active": True,

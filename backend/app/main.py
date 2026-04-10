@@ -3,7 +3,32 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from app.api import chat, sessions, skills, memory, mcp, auth, agent_config
+from app.api import chat, sessions, skills, memory, mcp, auth, agent_config, files
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [标准协议] SSE 事件协议说明
+# ─────────────────────────────────────────────────────────────────────────────
+# 本模块所有 SSE 事件遵循 AgentMessage 统一格式（见 protocols.py）。
+#
+# 标准 SSE 事件格式：
+#     {
+#         "type": "thinking" | "tool_call" | "tool_result" | "complete" | ...
+#         "content": str,
+#         "data": dict,
+#         "timestamp": "YYYY-MM-DDTHH:MM:SS"
+#     }
+#
+# 完整事件类型定义见：
+#     - backend/app/core/protocols.py（第 3 节：消息协议标准）
+#     - docs/agent-architecture-standard.md（第 3 节：SSE 事件类型规范）
+#
+# SSE 事件来源：
+#     1. Agent.run_stream()  -> backend/app/core/agent.py
+#     2. SubAgent.run()      -> backend/app/core/sub_agent.py
+#     3. MultiAgentOrchestrator -> backend/app/core/multi_agent_orchestrator.py
+#
+# 前端消费：frontend/components/chat/chat-panel.tsx
+
 from app.api.agent_templates import list_templates, render_template
 from app.api.endpoints import admin
 from app.core.config import get_settings
@@ -33,6 +58,7 @@ app.include_router(memory.router, prefix="/api")
 app.include_router(mcp.router, prefix="/api")
 app.include_router(auth.router, prefix="/api")
 app.include_router(agent_config.router, prefix="/api")
+app.include_router(files.router, prefix="/api")
 app.include_router(admin, prefix="/api")
 
 
@@ -43,6 +69,21 @@ _token_usage = {"total_tokens": 0, "total_cost": 0.0}
 _pending_command_confirm: dict = {}
 
 _pending_tool_confirm: dict = {}
+
+_pending_mode_confirm: dict = {}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [标准协议] 全局状态与协议对齐
+# ─────────────────────────────────────────────────────────────────────────────
+# 当前确认机制（待重构为 AsyncStateManager）：
+#     - _pending_command_confirm: 危险命令确认队列
+#     - _pending_tool_confirm: 工具确认队列
+#     - _pending_mode_confirm: 模式选择确认队列
+#
+# 重构目标（Phase 1）：
+#     - 统一使用 AsyncStateManager 管理所有确认请求
+#     - 确认请求/响应使用 ConfirmRequest / ConfirmResponse 数据结构
+#     - 移除 time.sleep 同步轮询，改用 asyncio.Event 异步等待
 
 
 def _get_agent():
@@ -92,7 +133,21 @@ async def get_tool_waiting():
 
 @app.post("/api/confirm-command")
 async def confirm_command(tool: str, instruction: str, approved: bool):
-    """Dangerous command confirmation — used when SkillEngine blocks a dangerous op."""
+    """
+    危险命令确认。
+
+    [标准协议] 此端点解决 ConfirmRequest，确认结果通过
+    AsyncStateManager.resolve_confirm() 触发 Agent 继续执行。
+
+    产出的 SSE 事件：
+        - needs_confirmation: 需要用户确认（前端弹出确认对话框）
+        - tool_result: 工具执行结果
+        - complete: 流结束
+
+    标准化待办：
+        - 参数改为 ConfirmResponse 结构
+        - 调用 AsyncStateManager.resolve_confirm() 替代直接写实例变量
+    """
     agent = _get_agent()
     key = f"{id(agent)}"
     _pending_command_confirm[key] = {
@@ -191,6 +246,50 @@ async def confirm_action():
     """Legacy stub — resolves any pending tool confirm."""
     agent = _get_agent()
     return {"result": "confirmed"}
+
+
+@app.post("/api/mode-confirm")
+async def confirm_mode(mode: str, approved: bool):
+    """
+    模式选择确认。
+
+    [标准协议] 当 Agent 检测到复杂任务时，发送 mode_selection 事件
+    到前端，用户通过此端点批准或拒绝多 Agent 模式。
+
+    产出的 SSE 事件：
+        - mode_selection: 模式选择确认请求
+        - mode_approved: 用户批准多 Agent 模式
+        - mode_fallback: 用户拒绝，回退单 Agent 模式
+
+    模式类型（CollbMode）：
+        - single: 单 Agent 直接执行
+        - sub_agent: Sub-Agent 并行执行
+        - background: 后台异步执行
+        - team: Team 流水线协作
+
+    参考：backend/app/core/mode_selector.py ModeSelector
+    """
+    agent = _get_agent()
+    key = f"{id(agent)}"
+    _pending_mode_confirm[key] = {
+        "approved": approved,
+        "mode": mode,
+    }
+    agent._mode_confirm_result = "approved" if approved else "rejected"
+    # 确认处理完成后清理待确认记录
+    if key in _pending_mode_confirm:
+        del _pending_mode_confirm[key]
+    return {"status": "approved" if approved else "rejected", "mode": mode}
+
+
+@app.get("/api/pending-mode")
+async def get_pending_mode():
+    """Poll for pending mode confirmations from the current agent."""
+    agent = _get_agent()
+    key = f"{id(agent)}"
+    if key in _pending_mode_confirm:
+        return {"waiting": True, "mode": _pending_mode_confirm[key].get("mode")}
+    return {"waiting": False}
 
 
 # ── Hook / skill system endpoints ─────────────────────────────────────────────
@@ -369,10 +468,23 @@ def _register_persona_listener():
 
 @app.get("/api/persona/stream")
 async def persona_stream():
-    """SSE endpoint: 前端轮询此端点感知人格文件变更。
+    """
+    SSE 端点：前端通过此端点感知人格文件变更。
 
-    每次人格文件被 Agent 写入（通过 update_soul 等方法），
-    都会推送一条简短的 SSE 事件，前端收到后重新拉取 /api/persona。
+    [标准协议] 推送 persona_change 事件。
+
+    推送的事件格式：
+        {{
+            "type": "persona_change",
+            "field": "soul" | "userProfile" | "userExperience",
+            "agent_slug": "main" | <slug>
+        }}
+
+    触发时机：
+        Agent 调用 update_soul() / update_user_profile() / update_user_experience()
+        时，通过 register_persona_listener 回调推送事件。
+
+    前端收到事件后应重新拉取 /api/persona 获取最新内容。
     """
     import asyncio
     queue: asyncio.Queue = asyncio.Queue()

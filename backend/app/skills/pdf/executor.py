@@ -15,19 +15,47 @@ def execute(instruction: str, context: dict = None) -> str:
     """
     instruction = instruction.strip()
 
-    pdf_path_match = re.search(r'保存路径[:：]\s*([A-Za-z]:[^\s]+?\.pdf)', instruction, re.IGNORECASE)
+    pdf_path_match = re.search(r'"([^"]+\.pdf)"', instruction)
     if not pdf_path_match:
-        pdf_path_match = re.search(r'[:：]\s*([A-Za-z]:[^\s]+?\.pdf)', instruction, re.IGNORECASE)
+        pdf_path_match = re.search(r"保存路径[:：]\s*([A-Za-z]:[^\s\"']+?\.pdf)", instruction, re.IGNORECASE)
     if not pdf_path_match:
-        pdf_path_match = re.search(r'([A-Za-z]:[^\s]+?\.pdf)', instruction, re.IGNORECASE)
+        pdf_path_match = re.search(r"file_path[:：]\s*['\"]?([A-Za-z]:[^\s\"']+?\.pdf)['\"]?", instruction, re.IGNORECASE)
+    if not pdf_path_match:
+        pdf_path_match = re.search(r"([A-Za-z]:[^\s\"']+?\.pdf)", instruction, re.IGNORECASE)
+    if not pdf_path_match:
+        pdf_path_match = re.search(r"(['\"]?)([^\s\"']+\.pdf)\1", instruction)
 
     if not pdf_path_match:
         return "[错误] 未找到PDF文件路径，请提供完整的PDF文件路径"
 
-    pdf_path = pdf_path_match.group(1).strip()
+    pdf_path = pdf_path_match.group(1).strip() if pdf_path_match.lastindex else pdf_path_match.group(0).strip()
+    pdf_path = pdf_path.strip('"\'')
 
-    if not os.path.exists(pdf_path):
-        return f"[错误] 文件不存在: {pdf_path}"
+    search_paths = [pdf_path]
+    if not os.path.isabs(pdf_path):
+        base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
+        search_paths.extend([
+            os.path.join(base_dir, "uploads", pdf_path),
+            os.path.join(base_dir, "uploads", os.path.basename(pdf_path)),
+            os.path.join(os.getcwd(), "uploads", pdf_path),
+            os.path.join(os.getcwd(), "uploads", os.path.basename(pdf_path)),
+            os.path.join(os.getcwd(), pdf_path),
+        ])
+
+    actual_path = None
+    for sp in search_paths:
+        if os.path.exists(sp):
+            actual_path = sp
+            break
+
+    if not actual_path:
+        search_hint = f"[错误] 文件不存在: {pdf_path}\n\n可能的路径:\n"
+        for sp in search_paths[1:]:
+            search_hint += f"  - {sp}\n"
+        search_hint += "\n提示: 请确保文件已上传，并在指令中提供完整路径"
+        return search_hint
+
+    pdf_path = actual_path
 
     try:
         from pypdf import PdfReader

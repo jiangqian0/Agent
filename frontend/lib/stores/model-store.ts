@@ -4,6 +4,7 @@ import { persist } from "zustand/middleware"
 // Shared model selection state accessible from both sidebar and chat panel
 export const MODEL_OPTIONS = [
   { label: "DeepSeek V3", value: "deepseek-chat" },
+  { label: "Qwen3-Max (国际版)", value: "qwen-plus" },
   { label: "GPT-4o", value: "gpt-4o" },
   { label: "GPT-4o-mini", value: "gpt-4o-mini" },
   { label: "Claude 3.5 Sonnet", value: "claude-3-5-sonnet" },
@@ -14,6 +15,12 @@ export const MODEL_OPTIONS = [
 interface ModelState {
   selectedModel: string
   setModel: (model: string) => void
+  /** 手动配置的 API Keys（模型名 -> key） */
+  apiKeys: Record<string, string>
+  /** 更新某个模型的 API Key */
+  setApiKey: (model: string, key: string) => void
+  /** 批量设置 API Keys */
+  setApiKeys: (keys: Record<string, string | undefined>) => void
 }
 
 export const useModelStore = create<ModelState>()(
@@ -21,6 +28,10 @@ export const useModelStore = create<ModelState>()(
     (set) => ({
       selectedModel: MODEL_OPTIONS[0].value,
       setModel: (model) => set({ selectedModel: model }),
+      apiKeys: {},
+      setApiKey: (model, key) =>
+        set((state) => ({ apiKeys: { ...state.apiKeys, [model]: key } })),
+      setApiKeys: (keys: Record<string, string | undefined>) => set({ apiKeys: keys }),
     }),
     {
       name: "model-storage",

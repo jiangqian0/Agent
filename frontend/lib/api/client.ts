@@ -64,19 +64,37 @@ export async function* streamSSE(
     }
 
     const token = await getAccessToken()
+    const apiKey = (body as { api_key?: string })?.api_key
+    const bodyWithoutKey = apiKey
+      ? { ...body, api_key: undefined } as object
+      : body
     const res = await fetch(`${API_BASE}${path}`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+        ...(token && !apiKey ? { Authorization: `Bearer ${token}` } : {}),
       },
-      body: JSON.stringify(body),
+      body: JSON.stringify(bodyWithoutKey),
     })
 
     if (!res.ok) {
-      const detail = await res.json().catch(() => ({}))
-      const msg = (detail as { detail?: unknown }).detail
-      const err = new Error(typeof msg === "string" ? msg : `HTTP ${res.status}`)
+      let msg = `HTTP ${res.status}`
+      try {
+        const detail = await res.json()
+        // 标准 FastAPI 格式：{ detail: "..." }
+        const fastapiDetail = (detail as { detail?: unknown }).detail
+        // OpenAI 格式：{ error: { message: "...", code: "..." } }
+        const openaiError = (detail as { error?: { message?: string; code?: string } }).error
+        if (typeof fastapiDetail === "string" && fastapiDetail) {
+          msg = fastapiDetail
+        } else if (openaiError?.message) {
+          msg = openaiError.code ? `${openaiError.code}: ${openaiError.message}` : openaiError.message
+        } else if (fastapiDetail && typeof JSON.stringify(fastapiDetail).length < 200) {
+          msg = JSON.stringify(fastapiDetail)
+        }
+      } catch { /* json parse failed, keep default msg */ }
+      const err = new Error(msg)
       lastError = err
       onError?.(err)
       if (attempt < MAX_RETRIES) continue

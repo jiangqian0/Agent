@@ -1,5 +1,5 @@
 import { create } from "zustand"
-import type { Message, StreamEvent, ToolLog, Memory, FileChange } from "@/lib/types"
+import type { Message, StreamEvent, ToolLog, Memory, FileChange, SubAgentInfo, AgentTransfer, AgentResult } from "@/lib/types"
 
 /** Buffer for the currently-being-streamed thinking text */
 interface ThinkingBuffer {
@@ -19,6 +19,10 @@ interface StreamState {
   toolLogs: ToolLog[]
   memories: Memory[]
   fileChanges: FileChange[]
+  // --- 多 Agent 协作状态（不清空）---
+  collabAgents: SubAgentInfo[]
+  collabTransfers: AgentTransfer[]
+  collabResults: AgentResult[]
 
   // --- Actions ---
   startTurn: () => string
@@ -33,6 +37,10 @@ interface StreamState {
   appendToolLog: (log: ToolLog) => void
   appendMemory: (mem: Memory) => void
   appendFileChange: (fc: FileChange) => void
+  appendCollabAgent: (agent: SubAgentInfo) => void
+  updateCollabAgent: (agentId: string, updates: Partial<SubAgentInfo>) => void
+  appendCollabTransfer: (transfer: AgentTransfer) => void
+  appendCollabResult: (result: AgentResult) => void
   clearCurrentSession: () => void
   setMessages: (msgs: Message[]) => void
 }
@@ -51,6 +59,9 @@ export const useStreamStore = create<StreamState>((set, get) => ({
   toolLogs: [],
   memories: [],
   fileChanges: [],
+  collabAgents: [],
+  collabTransfers: [],
+  collabResults: [],
 
   startTurn: () => {
     const turnId = newTurnId()
@@ -113,6 +124,39 @@ export const useStreamStore = create<StreamState>((set, get) => ({
   appendFileChange: (fc) =>
     set((state) => ({ fileChanges: [...state.fileChanges, fc] })),
 
+  // 协作 Agent 追加/更新（持久累积）
+  appendCollabAgent: (agent) =>
+    set((state) => {
+      const existing = state.collabAgents.findIndex((a) => a.agentId === agent.agentId)
+      if (existing >= 0) {
+        const updated = [...state.collabAgents]
+        updated[existing] = { ...updated[existing], ...agent }
+        return { collabAgents: updated }
+      }
+      return { collabAgents: [...state.collabAgents, agent] }
+    }),
+
+  updateCollabAgent: (agentId, updates) =>
+    set((state) => ({
+      collabAgents: state.collabAgents.map((a) =>
+        a.agentId === agentId ? { ...a, ...updates } : a
+      ),
+    })),
+
+  appendCollabTransfer: (transfer) =>
+    set((state) => ({ collabTransfers: [...state.collabTransfers, transfer] })),
+
+  appendCollabResult: (result) =>
+    set((state) => {
+      const existing = state.collabResults.findIndex((r) => r.agentId === result.agentId)
+      if (existing >= 0) {
+        const updated = [...state.collabResults]
+        updated[existing] = result
+        return { collabResults: updated }
+      }
+      return { collabResults: [...state.collabResults, result] }
+    }),
+
   // 切换会话时全量清空
   clearCurrentSession: () =>
     set({
@@ -124,6 +168,9 @@ export const useStreamStore = create<StreamState>((set, get) => ({
       toolLogs: [],
       memories: [],
       fileChanges: [],
+      collabAgents: [],
+      collabTransfers: [],
+      collabResults: [],
     }),
 
   setMessages: (msgs) => set({ messages: msgs }),

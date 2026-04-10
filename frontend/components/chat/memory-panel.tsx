@@ -8,18 +8,8 @@ import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { format } from "date-fns"
 import { Brain, Sparkles, AlertTriangle, CheckCircle2, BookOpen, Lightbulb, RefreshCw, Trash2 } from "lucide-react"
-
-interface Memory {
-  id: string
-  content: string
-  memory_type: string
-  priority: number
-  tags: string[]
-  source: string
-  usage_count: number
-  created_at: string
-  updated_at?: string
-}
+import { Memory } from "@/lib/types"
+import { agentApi } from "@/lib/api/agent"
 
 const MEMORY_TYPE_CONFIG: Record<string, { label: string; icon: React.ReactNode; color: string; bgColor: string }> = {
   user_profile: { label: "用户画像", icon: <Brain className="h-3 w-3" />, color: "text-blue-600", bgColor: "bg-blue-500/10" },
@@ -41,15 +31,15 @@ export function MemoryPanel({ memories }: MemoryPanelProps) {
 
   const filteredMemories = React.useMemo(() => {
     if (filter === "all") return memories
-    return memories.filter((m) => m.memory_type === filter)
+    return memories.filter((m) => m.memoryType === filter)
   }, [memories, filter])
 
   const grouped = React.useMemo(() => {
     const map = new Map<string, Memory[]>()
     for (const mem of filteredMemories) {
-      const arr = map.get(mem.memory_type) || []
+      const arr = map.get(mem.memoryType) || []
       arr.push(mem)
-      map.set(mem.memory_type, arr)
+      map.set(mem.memoryType, arr)
     }
     return map
   }, [filteredMemories])
@@ -58,7 +48,7 @@ export function MemoryPanel({ memories }: MemoryPanelProps) {
     setLoading(true)
     // 触发后端遗忘调度（定时任务可改为 cron）
     try {
-      await fetch("/api/memory/extract/forget", { method: "POST" })
+      await agentApi.extractAndForget()
     } catch {}
     setLoading(false)
   }
@@ -145,7 +135,7 @@ export function MemoryPanel({ memories }: MemoryPanelProps) {
 }
 
 function MemoryCard({ memory }: { memory: Memory }) {
-  const cfg = MEMORY_TYPE_CONFIG[memory.memory_type] || MEMORY_TYPE_CONFIG.reference
+  const cfg = MEMORY_TYPE_CONFIG[memory.memoryType] || MEMORY_TYPE_CONFIG.reference
 
   return (
     <Card className={cn("text-xs transition-colors hover:border-primary/30", cfg.bgColor)}>
@@ -162,7 +152,7 @@ function MemoryCard({ memory }: { memory: Memory }) {
                 key={i}
                 className={cn(
                   "text-xs",
-                  i < Math.round(memory.priority * 5) ? "text-yellow-500" : "text-gray-200"
+                  i < Math.round(memory.importance * 5) ? "text-yellow-500" : "text-gray-200"
                 )}
               >
                 ★
@@ -180,12 +170,12 @@ function MemoryCard({ memory }: { memory: Memory }) {
           {/* Usage */}
           <span className="ml-auto text-xs text-muted-foreground flex items-center gap-1">
             <RefreshCw className="h-2.5 w-2.5" />
-            {memory.usage_count}
+            {memory.usageCount}
           </span>
 
           {/* Time */}
           <span className="text-muted-foreground">
-            {format(new Date(memory.created_at), "MM/dd HH:mm")}
+            {format(new Date(memory.createdAt), "MM/dd HH:mm")}
           </span>
         </div>
       </CardContent>

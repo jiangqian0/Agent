@@ -347,6 +347,80 @@ while (true) {
 }
 ```
 
+## 多 Agent 模式选择与确认机制
+
+### 概述
+
+系统实现了 **Agent 自动判断 + 用户确认** 的多 Agent 模式选择机制。当用户提交任务时，Agent 会自动分析任务特征，判断是否需要使用 Sub-Agent、Background Agent 或 Team 协作模式，并通过前端对话框让用户确认后再执行。
+
+### 模式类型
+
+| 模式 | 说明 | 触发条件 |
+|------|------|---------|
+| **SINGLE** | 单 Agent 直接执行 | 简单任务，置信度 < 0.3 |
+| **SUB_AGENT** | Sub-Agent 并行执行 | 可拆解的并行任务（如分析多个模块） |
+| **BACKGROUND** | 后台异步执行 | 长时运行任务（如监控、定时任务） |
+| **TEAM** | Team 协作模式 | 复杂多角色任务（规划+执行+审查） |
+
+### 工作流程
+
+```
+用户输入 → ModeSelector 分析任务特征
+              │
+              ▼
+    ┌─────────────────────┐
+    │  置信度 >= 0.3      │
+    │  && mode != SINGLE  │
+    └─────────────────────┘
+              │
+       ┌──────┴──────┐
+       │ Yes         │ No
+       ▼             ▼
+   发送确认事件    直接执行
+       │
+       ▼
+  弹出确认对话框
+       │
+       ├── 用户批准 → 启动多Agent模式
+       │
+       └── 用户拒绝 → 回退到单Agent模式
+```
+
+### 核心组件
+
+| 文件 | 功能 |
+|------|------|
+| `backend/app/core/mode_selector.py` | 模式选择引擎，基于任务特征分析 |
+| `backend/app/core/mode_decision.py` | 模式决策确认处理器 |
+| `backend/app/core/agent.py` | Agent 集成模式选择逻辑 |
+| `frontend/components/chat/chat-panel.tsx` | 前端确认对话框组件 |
+
+### API 接口
+
+| 接口 | 方法 | 说明 |
+|------|------|------|
+| `/api/mode-confirm` | POST | 用户确认或拒绝模式选择 |
+| `/api/pending-mode` | GET | 查询待确认的模式 |
+
+### 前端事件
+
+Agent 发送的 SSE 事件类型：
+
+| 事件类型 | 说明 | data 字段 |
+|----------|------|----------|
+| `mode_selection` | 模式选择确认请求 | mode, reason, confidence, suggestedSubAgents, teamMembers, estimatedTimeSaved |
+| `mode_approved` | 用户批准多Agent模式 | mode |
+| `mode_fallback` | 用户拒绝，回退到单Agent | mode |
+
+### 使用示例
+
+当用户输入包含多个关键词时（如"分析代码库的多个模块"），系统会自动：
+
+1. 分析任务特征 → 识别为可并行任务
+2. 计算置信度 → 0.6（中等置信度）
+3. 发送确认事件 → 前端弹出确认对话框
+4. 用户确认 → 启动 Sub-Agent 并行执行
+
 ## 扩展指南
 
 ### 替换上下文策略
@@ -390,6 +464,101 @@ loop = AgentLoop(reflection_layer=reflector)
 | **Pi Mono** | 无框架思维、扩展系统、Session Branching |
 | **AIMon Labs** | Reflection Pattern：自批判 + OutputContract |
 | **LangGraph** | [已弃用] 保留 `master_agent.py` 仅用于参考 |
+
+## 生产环境部署指南
+
+### 服务器要求
+
+| 配置 | 最低 | 推荐 |
+|------|------|------|
+| CPU | 2 核 | 4 核+ |
+| 内存 | 4 GB | 8 GB+ |
+| 磁盘 | 50 GB | 100 GB+ |
+| 系统 | Ubuntu 20.04+ / CentOS 8+ |  |
+
+### 快速部署
+
+```bash
+# 1. 服务器安装 Docker
+curl -fsSL https://get.docker.com | sh
+sudo usermod -aG docker $USER
+
+# 2. 上传代码
+scp -r ./Agent user@your-ecs-ip:/home/ubuntu/
+
+# 3. 配置环境变量
+cd /home/ubuntu/Agent
+cp backend/.env.example backend/.env
+nano backend/.env  # 编辑配置
+
+# 4. 启动服务
+chmod +x deploy.sh
+./deploy.sh deploy
+```
+
+### Docker Compose 服务说明
+
+| 服务 | 端口 | 说明 |
+|------|------|------|
+| postgres | 5432 | PostgreSQL 数据库 |
+| backend | 8000 | FastAPI 后端 |
+| frontend | 3000 | Next.js 前端 |
+| nginx | 80/443 | 反向代理 + SSL |
+
+### Nginx 配置说明
+
+- HTTP 自动跳转 HTTPS
+- 前端静态文件服务
+- API 反向代理到后端
+- WebSocket 支持（`/ws` 路径）
+- 100MB 文件上传限制
+
+### HTTPS 证书配置
+
+使用 Let's Encrypt 免费证书：
+
+```bash
+# 1. 先启动服务（临时禁用 SSL）
+docker compose up -d nginx
+
+# 2. 获取证书
+docker run -ti --rm \
+  -v $(pwd)/certbot/conf:/etc/letsencrypt \
+  -v $(pwd)/certbot/www:/var/www/certbot \
+  certbot/certbot certonly --webroot \
+  --webroot-path=/var/www/certbot \
+  -d your-domain.com
+
+# 3. 重启服务
+docker compose restart nginx
+```
+
+### 日常运维
+
+```bash
+# 查看状态
+./deploy.sh status
+
+# 查看日志
+./deploy.sh logs
+
+# 重启服务
+./deploy.sh restart
+
+# 停止服务
+./deploy.sh stop
+```
+
+### 数据持久化
+
+所有数据通过 Docker Volume 持久化：
+
+| Volume | 用途 |
+|--------|------|
+| postgres_data | 数据库数据 |
+| uploads | 用户上传文件 |
+| workspace | 工作区文件 |
+| certbot_conf | SSL 证书 |
 
 ## 许可证
 

@@ -8,15 +8,30 @@ import contextlib
 import asyncio
 
 from app.models.chat import ChatRequest, ChatResponse
-from app.core.agent import get_agent, _load_agent_config_from_db
+from app.core.agent import get_agent
+from app.skills.hooks import get_hook_manager
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
 _token_usage = {"total_tokens": 0, "total_cost": 0.0}
 
 
-def _run_with_model(agent, user_task: str, model: Optional[str]):
-    """Run agent stream, temporarily overriding the model if requested."""
+def _run_with_model(agent, user_task: str, model: Optional[str], api_key: Optional[str] = None):
+    """Run agent stream, temporarily overriding the model/client if requested."""
+    # 临时替换 API Key（前端配置优先于环境变量）
+    original_client = None
+    if api_key:
+        try:
+            from openai import OpenAI
+            from app.core.config import get_settings
+            settings = get_settings()
+            cfg = settings.get_llm_config()
+            original_client = agent.client
+            agent.client = OpenAI(api_key=api_key, base_url=cfg.base_url)
+            print(f"[Chat] 使用前端配置的 API Key（model={model}）")
+        except Exception as e:
+            print(f"[Chat] 创建临时 API Key 客户端失败: {e}")
+
     if model:
         original = agent.model
         agent.model = model
@@ -24,8 +39,14 @@ def _run_with_model(agent, user_task: str, model: Optional[str]):
             yield from agent.run_stream(user_task)
         finally:
             agent.model = original
+            if api_key and original_client:
+                agent.client = original_client
     else:
-        yield from agent.run_stream(user_task)
+        try:
+            yield from agent.run_stream(user_task)
+        finally:
+            if api_key and original_client:
+                agent.client = original_client
 
 
 def estimate_tokens(text: str) -> int:
@@ -43,16 +64,38 @@ def calculate_cost(tokens: int) -> float:
 
 
 async def _apply_agent_config(agent, agent_slug: str):
-    """根据 agent_slug 加载并应用 AgentConfig 到 agent 实例。
+    """根据 agent_slug 加载并应用配置到 agent 实例。
     
-    同时切换 Agent 的独立目录空间，互不干扰。
+    仅从 Agent 独立目录（core/agents/{slug}/）读取人格文件，
+    不依赖数据库，确保数据库未连接时仍可正常工作。
     """
-    config = await _load_agent_config_from_db(agent_slug)
-    if config:
-        agent.current_agent_slug = agent_slug  # 切换到子 Agent 的独立目录
-        agent.load_config(config)
+    if not agent_slug:
+        return
+    
+    agent.current_agent_slug = agent_slug
+
+    agent_dir = os.path.join(os.path.dirname(__file__), "core", "agents", agent_slug)
+    
+    def load_doc(name: str) -> str:
+        path = os.path.join(agent_dir, name)
+        if os.path.isfile(path):
+            with open(path, "r", encoding="utf-8") as f:
+                return f.read()
+        return ""
+
+    soul = load_doc("SOUL.md")
+    user_context = load_doc("USER.md")
+    user_experience = load_doc("USER_EXPERIENCE.md")
+
+    if soul or user_context or user_experience:
+        agent.load_config({
+            "soul": soul,
+            "user_context": user_context,
+            "user_experience": user_experience,
+        })
+        print(f"[Chat] 已从文件加载 Agent 配置: {agent_slug}")
     else:
-        print(f"[Chat] 未找到 AgentConfig: {agent_slug}，使用默认配置")
+        print(f"[Chat] Agent 目录不存在或为空: {agent_slug}，跳过配置加载")
 
 
 @router.post("")
@@ -135,13 +178,21 @@ async def chat_stream(request: ChatRequest):
 
     full_response = ""
     input_tokens = estimate_tokens(request.message)
+    hook_mgr = get_hook_manager()
+    hook_mgr.clear_queue()  # 清空上一轮的 Hook 事件
 
     async def generate():
         nonlocal full_response
         try:
-            for chunk in _run_with_model(agent, request.message, request.model):
+            for chunk in _run_with_model(agent, request.message, request.model, request.api_key):
                 if chunk:
                     yield f"data: {chunk}\n\n"
+
+                    # 每次从 agent 收到事件后，立即轮询 Hook 队列
+                    for hook_ev in hook_mgr.pop_pending_events():
+                        hook_ev_str = json.dumps(hook_ev)
+                        yield f"data: {hook_ev_str}\n\n"
+
                     try:
                         if chunk.startswith("data: "):
                             data = json.loads(chunk[6:])
@@ -171,3 +222,59 @@ async def chat_stream(request: ChatRequest):
             # receives the error event before the connection closes.
 
     return StreamingResponse(generate(), media_type="text/event-stream")
+
+
+@router.post("/interrupt")
+async def chat_interrupt():
+    """打断当前正在进行的 Agent 流。
+    
+    设置 agent._interrupted = True，让 run_stream 在下次迭代检测到后停止。
+    """
+    agent = get_agent()
+    agent._interrupted = True
+    print("[Chat] 打断信号已发送")
+    return {"status": "ok", "message": "打断信号已发送"}
+
+
+@router.post("/append")
+async def chat_append(request: dict):
+    """追加问题：用户在不中断当前回复的情况下追加额外的问题。
+
+    将追加内容拼接到原始问题后面，以 [用户追加问题] 分隔，
+    存入记忆并继续对话上下文。
+    """
+    from app.memory import MemoryManager
+    message = request.get("message", "")
+    original = request.get("original_message", "")
+    session_id = request.get("session_id")
+
+    if not message:
+        raise HTTPException(status_code=400, detail="追加内容不能为空")
+
+    agent = get_agent()
+    mm = MemoryManager()
+
+    if session_id and session_id != agent.current_session_id:
+        agent.switch_session(session_id)
+
+    # 将追加内容追加到工作记忆
+    combined = f"{original}\n\n[用户追加问题]\n{message}" if original else message
+    agent.memory.add_working(f"[追加问题] {message}", role="user")
+    mm.save_session_message(
+        session_id=agent.current_session_id,
+        role="user",
+        content=f"[追加问题] {message}"
+    )
+
+    print(f"[Chat] 追加问题已记录（session={agent.current_session_id}）")
+    return {"status": "ok", "message": "追加问题已接收"}
+
+
+@router.get("/interrupt/poll")
+async def chat_interrupt_poll():
+    """轮询打断状态（供前端确认打断是否生效）"""
+    agent = get_agent()
+    return {
+        "interrupted": agent._interrupted,
+        "session_id": agent.current_session_id,
+    }

@@ -73,15 +73,18 @@ export const agentApi = {
 
   chat: async function* (
     request: ChatRequest,
-    onEvent: (event: StreamEvent) => void
+    onEvent: (event: StreamEvent) => void,
+    onError?: (err: Error) => void
   ): AsyncGenerator<StreamEvent> {
     const body = {
       session_id: request.sessionId ?? undefined,
       message: request.message,
       model: request.model ?? undefined,
       agent_slug: request.agentSlug ?? undefined,
+      // 前端手动配置的 API Key（如果有）
+      api_key: request.apiKey ?? undefined,
     }
-    yield* streamSSE("/chat/stream", body, onEvent)
+    yield* streamSSE("/chat/stream", body, onEvent, onError)
   },
 
   getMessages: (sessionId: string, skip = 0, limit = 50) =>
@@ -108,4 +111,34 @@ export const agentApi = {
 
   getToolWhitelist: (role: string) =>
     apiFetch<ToolWhitelist>(`/skills/whitelist?role=${encodeURIComponent(role)}`),
+
+  confirmCommand: (params: {
+    tool: string
+    instruction: string
+    approved: boolean
+  }) =>
+    apiFetch<{ result: string }>("/confirm-command", {
+      method: "POST",
+      body: JSON.stringify(params),
+    }),
+
+  modeConfirm: (mode: string, approved: boolean) =>
+    apiFetch<{ status: string; mode: string }>(`/mode-confirm?mode=${mode}&approved=${approved}`, {
+      method: "POST",
+    }),
+
+  /** 打断当前正在进行的 Agent 流 */
+  interruptStream: () =>
+    apiFetch<{ status: string }>("/chat/interrupt", { method: "POST" }),
+
+  /** 追加问题（拼接内容继续对话） */
+  appendQuestion: (sessionId: string, message: string, originalMessage: string) =>
+    apiFetch<{ status: string }>("/chat/append", {
+      method: "POST",
+      body: JSON.stringify({ session_id: sessionId, message, original_message: originalMessage }),
+      headers: { "Content-Type": "application/json" },
+    }),
+
+  extractAndForget: () =>
+    apiFetch<void>("/memory/extract/forget", { method: "POST" }),
 }

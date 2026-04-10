@@ -14,6 +14,7 @@ class ChatRequest(BaseModel):
     model: Optional[str] = None
     stream: bool = False
     agent_slug: Optional[str] = None  # 指定要使用的 Agent 配置（从 DB 加载人格/技能）
+    api_key: Optional[str] = None  # 前端手动配置的 API Key（优先级高于环境变量）
 
 
 class ToolCall(BaseModel):
