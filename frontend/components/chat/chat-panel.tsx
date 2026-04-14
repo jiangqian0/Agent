@@ -12,7 +12,7 @@ import { HookPanel } from "./hook-panel"
 import { StreamIndicator } from "./stream-indicator"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useStreamStore } from "@/lib/stores/stream-store"
-import { useModelStore } from "@/lib/stores/model-store"
+import { useModelStore, MODEL_BASE_URLS } from "@/lib/stores/model-store"
 import { agentApi } from "@/lib/api/agent"
 import type { Message, ToolLog, Memory, FileChange, StreamEvent, ModeSelection } from "@/lib/types"
 import { toast } from "sonner"
@@ -159,9 +159,10 @@ export function ChatPanel({ sessionId, selectedModel, agentSlug }: ChatPanelProp
 
       // 当前模型的前端配置 API Key（优先于后端环境变量）
       const currentApiKey = selectedModel ? apiKeys[selectedModel] : undefined
+      const currentBaseUrl = selectedModel ? MODEL_BASE_URLS[selectedModel] : undefined
 
       for await (const _event of agentApi.chat(
-        { sessionId, message: messageText, model: selectedModel, agentSlug, apiKey: currentApiKey },
+        { sessionId, message: messageText, model: selectedModel, agentSlug, apiKey: currentApiKey, baseUrl: currentBaseUrl },
         (event) => {
           setCurrentEvent(event)
           appendEvent(event)

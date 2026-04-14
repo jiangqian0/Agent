@@ -81,8 +81,9 @@ export const agentApi = {
       message: request.message,
       model: request.model ?? undefined,
       agent_slug: request.agentSlug ?? undefined,
-      // 前端手动配置的 API Key（如果有）
+      // 前端手动配置的 API Key 和 Base URL（如果有）
       api_key: request.apiKey ?? undefined,
+      base_url: request.baseUrl ?? undefined,
     }
     yield* streamSSE("/chat/stream", body, onEvent, onError)
   },

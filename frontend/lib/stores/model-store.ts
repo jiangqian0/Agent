@@ -12,6 +12,17 @@ export const MODEL_OPTIONS = [
   { label: "o3-mini", value: "o3-mini" },
 ]
 
+/** 各模型对应的 API Base URL（前端 Key 模式时使用） */
+export const MODEL_BASE_URLS: Record<string, string> = {
+  "deepseek-chat": "https://api.deepseek.com/v1",
+  "qwen-plus": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+  "gpt-4o": "https://api.openai.com/v1",
+  "gpt-4o-mini": "https://api.openai.com/v1",
+  "claude-3-5-sonnet": "https://api.anthropic.com/v1",
+  "gemini-2.0-flash": "https://generativelanguage.googleapis.com/v1beta/openai/",
+  "o3-mini": "https://api.openai.com/v1",
+}
+
 interface ModelState {
   selectedModel: string
   setModel: (model: string) => void

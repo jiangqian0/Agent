@@ -152,16 +152,24 @@ Agent/
     │   │   ├── chat-panel.tsx       # 主聊天面板 (SSE 逻辑)
     │   │   ├── message-list.tsx     # 消息列表
     │   │   ├── message-item.tsx     # 单条消息
-    │   │   ├── thinking-chain.tsx   # 思维链可视化
-    │   │   ├── tool-log-panel.tsx   # 工具调用日志
-    │   │   ├── memory-panel.tsx     # 记忆视图
-    │   │   ├── file-change-panel.tsx# 文件变更视图
-    │   │   ├── diff-viewer.tsx      # 差异对比组件
-    │   │   └── chat-input.tsx       # 输入框
-    │   ├── layout/                  # 布局组件
-    │   │   ├── sidebar.tsx          # 侧边栏 (会话列表)
-    │   │   └── top-bar.tsx          # 顶栏
-    │   └── ui/                      # Shadcn UI 组件
+    │   │   ├── thinking-chain.tsx      # 思维链可视化
+    │   │   ├── tool-log-panel.tsx      # 工具调用日志
+    │   │   ├── memory-panel.tsx        # 记忆视图
+    │   │   ├── file-change-panel.tsx   # 文件变更视图
+    │   │   ├── diff-viewer.tsx        # 差异对比组件
+    │   │   ├── chat-input.tsx         # 输入框
+    │   │   ├── collab-panel.tsx       # 多 Agent 协作面板
+    │   │   ├── hook-panel.tsx         # Hook 告警面板
+    │   │   ├── persona-panel.tsx      # 人格配置面板
+    │   │   ├── tool-badge-panel.tsx   # 工具徽章面板
+    │   │   ├── quick-commands.tsx     # 快捷命令
+    │   │   └── stream-indicator.tsx   # 流式状态指示器
+    │   ├── layout/                    # 布局组件
+    │   │   ├── sidebar.tsx            # 侧边栏 (会话列表)
+    │   │   ├── top-bar.tsx            # 顶栏
+    │   │   └── resizable-splitter.tsx # 可拖拽分隔条
+    │   ├── ui/                        # Shadcn UI 组件
+    │   └── api-key-config-modal.tsx   # API Key 配置弹窗
     ├── lib/
     │   ├── types/index.ts           # TypeScript 类型定义
     │   ├── stores/                  # Zustand 状态管理
@@ -242,6 +250,20 @@ Agent/
 - **用户管理**: 增删改查，角色分配
 - **审计日志**: 筛选、导出 CSV
 - **统计看板**: Recharts 图表 (会话趋势、Token 消耗、活跃用户)
+
+### 8. 多模型支持与 API Key 配置
+
+支持多模型一键切换，每个模型可独立配置 API Key。当检测到余额不足或 Key 无效时，自动弹出配置窗口：
+
+- **前端切换模型** → 侧边栏 Select 控件，选完立即提示「已切换到 xxx」
+- **余额不足自动弹出** → 检测到 402 / Insufficient Balance / API Key 错误时自动弹窗
+- **Key 本地存储** → 保存在浏览器 localStorage，不经过后端
+- **保存即自动重试** → 填写 Key 后点保存，自动用新 Key 重发上次失败的消息
+
+核心实现：
+- `frontend/components/api-key-config-modal.tsx` — 配置弹窗
+- `frontend/lib/stores/model-store.ts` — 模型 + Key 状态（含 MODEL_BASE_URLS）
+- `backend/app/api/chat.py` — `_run_with_model` 接收前端 `api_key` + `base_url` 参数
 
 ## 快速启动
 
@@ -559,6 +581,65 @@ docker compose restart nginx
 | uploads | 用户上传文件 |
 | workspace | 工作区文件 |
 | certbot_conf | SSL 证书 |
+
+### 6. 多模型支持（API Key 前端配置）
+
+支持多个模型一键切换，每个模型独立配置 API Key。当余额不足或 Key 无效时，自动弹出配置窗口：
+
+```python
+# backend/app/core/config.py
+# 支持的 LLM Provider：
+LLM_PROVIDER=deepseek   # 默认 DeepSeek
+LLM_PROVIDER=openai     # OpenAI
+LLM_PROVIDER=anthropic   # Anthropic
+LLM_PROVIDER=azure       # Azure OpenAI
+LLM_PROVIDER=ollama      # 本地 Ollama
+```
+
+**前端支持的模型：**
+
+| 模型 | API 地址 | 前端标识 |
+|------|----------|----------|
+| DeepSeek V3 | `api.deepseek.com` | `deepseek-chat` |
+| Qwen3-Max | `dashscope.aliyuncs.com` | `qwen-plus` |
+| GPT-4o / mini | `api.openai.com` | `gpt-4o` / `gpt-4o-mini` |
+| Claude 3.5 | `api.anthropic.com` | `claude-3-5-sonnet` |
+| Gemini 2.0 | `generativelanguage.googleapis.com` | `gemini-2.0-flash` |
+| o3-mini | `api.openai.com` | `o3-mini` |
+
+> 注意：当使用前端配置的 API Key 时，系统会使用该模型对应的 API 地址，而非后端默认的 LLM Provider 地址。
+
+**前端配置 Key 的存储位置：** `localStorage`（浏览器本地），不经过后端存储。
+
+### 7. 前端 API Key 配置弹窗
+
+当前端检测到余额不足、API Key 无效等错误时（402 / Insufficient Balance / Invalid Request Error 等），会自动弹出配置窗口：
+
+- 支持为每个模型单独配置 API Key
+- Key 以密码形式隐藏，可切换显示
+- 保存后自动重试上一次的失败消息
+- 已配置 Key 的模型在侧边栏显示 ✓ 标记
+
+核心文件：
+- `frontend/components/api-key-config-modal.tsx` — 弹窗组件
+- `frontend/lib/stores/model-store.ts` — 模型选择 + API Key 状态（Zustand + localStorage）
+- `backend/app/api/chat.py` — `/chat/stream` 接收 `api_key` + `base_url`
+
+### 8. 模式选择与确认
+
+系统自动分析任务特征推荐执行模式，高置信度时弹出确认对话框：
+
+| 模式 | 说明 |
+|------|------|
+| SINGLE | 单 Agent 直接执行 |
+| SUB_AGENT | Sub-Agent 并行执行 |
+| BACKGROUND | 后台异步执行 |
+| TEAM | 多 Agent 团队协作 |
+
+核心文件：
+- `backend/app/core/mode_selector.py` — 模式选择引擎
+- `backend/app/core/mode_decision.py` — 决策确认处理器
+- `frontend/components/chat/chat-panel.tsx` — 确认对话框组件
 
 ## 许可证
 

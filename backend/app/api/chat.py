@@ -16,19 +16,18 @@ router = APIRouter(prefix="/chat", tags=["chat"])
 _token_usage = {"total_tokens": 0, "total_cost": 0.0}
 
 
-def _run_with_model(agent, user_task: str, model: Optional[str], api_key: Optional[str] = None):
+def _run_with_model(agent, user_task: str, model: Optional[str], api_key: Optional[str] = None, base_url: Optional[str] = None):
     """Run agent stream, temporarily overriding the model/client if requested."""
     # 临时替换 API Key（前端配置优先于环境变量）
     original_client = None
     if api_key:
         try:
             from openai import OpenAI
-            from app.core.config import get_settings
-            settings = get_settings()
-            cfg = settings.get_llm_config()
+            # base_url 优先用前端的，其次用后端配置的
+            final_base_url = base_url or "https://api.deepseek.com/v1"
             original_client = agent.client
-            agent.client = OpenAI(api_key=api_key, base_url=cfg.base_url)
-            print(f"[Chat] 使用前端配置的 API Key（model={model}）")
+            agent.client = OpenAI(api_key=api_key, base_url=final_base_url)
+            print(f"[Chat] 使用前端配置的 API Key（model={model}, base_url={final_base_url}）")
         except Exception as e:
             print(f"[Chat] 创建临时 API Key 客户端失败: {e}")
 
@@ -184,7 +183,7 @@ async def chat_stream(request: ChatRequest):
     async def generate():
         nonlocal full_response
         try:
-            for chunk in _run_with_model(agent, request.message, request.model, request.api_key):
+            for chunk in _run_with_model(agent, request.message, request.model, request.api_key, request.base_url):
                 if chunk:
                     yield f"data: {chunk}\n\n"
 

@@ -176,6 +176,8 @@ export interface ChatRequest {
   agentSlug?: string
   /** 前端手动配置的 API Key（优先级高于后端环境变量） */
   apiKey?: string
+  /** 前端手动配置的 Base URL（配合 apiKey 使用） */
+  baseUrl?: string
 }
 
 export interface ToolWhitelistItem {
