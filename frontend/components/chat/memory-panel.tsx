@@ -65,11 +65,11 @@ export function MemoryPanel({ memories }: MemoryPanelProps) {
     <div className="flex flex-col h-full">
       {/* Header */}
       <div className="px-3 py-2 border-b flex items-center gap-2 shrink-0">
-        <Badge variant="info" className="text-xs">记忆</Badge>
-        <span className="text-xs text-muted-foreground">{memories.length} 条</span>
+        <Badge variant="info" className="text-sm">记忆</Badge>
+        <span className="text-sm text-muted-foreground">{memories.length} 条</span>
         <button
           onClick={handleRefresh}
-          className="ml-auto text-xs text-muted-foreground hover:text-foreground"
+          className="ml-auto text-sm text-muted-foreground hover:text-foreground"
           title="触发遗忘调度"
         >
           <RefreshCw className={cn("h-3 w-3", loading && "animate-spin")} />
@@ -83,7 +83,7 @@ export function MemoryPanel({ memories }: MemoryPanelProps) {
             key={opt.value}
             onClick={() => setFilter(opt.value)}
             className={cn(
-              "shrink-0 px-2 py-1 rounded text-xs transition-colors",
+              "shrink-0 px-2 py-1 rounded text-sm transition-colors",
               filter === opt.value
                 ? "bg-primary text-primary-foreground"
                 : "bg-muted text-muted-foreground hover:bg-muted/80"
@@ -113,11 +113,11 @@ export function MemoryPanel({ memories }: MemoryPanelProps) {
               return (
                 <div key={type}>
                   <div className="flex items-center gap-2 mb-2">
-                    <span className={cn("flex items-center gap-1 text-xs font-medium", cfg.color)}>
+                    <span className={cn("flex items-center gap-1 text-sm font-medium", cfg.color)}>
                       {cfg.icon}
                       <span>{cfg.label}</span>
                     </span>
-                    <span className="text-xs text-muted-foreground">({items.length})</span>
+                    <span className="text-sm text-muted-foreground">({items.length})</span>
                   </div>
                   <div className="space-y-2">
                     {items.map((mem) => (

@@ -11,6 +11,7 @@ import { ThinkingChain } from "./thinking-chain"
 interface MessageItemProps {
   message: Message
   isStreaming?: boolean
+  streamingThinking?: string
   onResend?: (content: string) => void
 }
 
@@ -24,13 +25,37 @@ function renderMarkdown(content: string): string {
   return html
 }
 
-export function MessageItem({ message, isStreaming, onResend }: MessageItemProps) {
+export function MessageItem({ message, isStreaming, streamingThinking, onResend }: MessageItemProps) {
   const [hovered, setHovered] = React.useState(false)
+  const [thinkingHeight, setThinkingHeight] = React.useState(128)
+  const [isDragging, setIsDragging] = React.useState(false)
   const isUser = message.role === "user"
   const isAssistant = message.role === "assistant"
   const isTool = message.role === "tool"
 
   const thinkingEvents = message.streamEvents?.filter((e) => e.type === "thinking") || []
+
+  const handleDrag = React.useCallback((e: React.MouseEvent) => {
+    e.preventDefault()
+    setIsDragging(true)
+    const startY = e.clientY
+    const startHeight = thinkingHeight
+
+    const onMove = (moveEvent: MouseEvent) => {
+      const delta = startY - moveEvent.clientY
+      const newHeight = Math.min(Math.max(64, startHeight + delta), 400)
+      setThinkingHeight(newHeight)
+    }
+
+    const onUp = () => {
+      setIsDragging(false)
+      document.removeEventListener("mousemove", onMove)
+      document.removeEventListener("mouseup", onUp)
+    }
+
+    document.addEventListener("mousemove", onMove)
+    document.addEventListener("mouseup", onUp)
+  }, [thinkingHeight])
 
   return (
     <div
@@ -109,7 +134,23 @@ export function MessageItem({ message, isStreaming, onResend }: MessageItemProps
           )}
         </div>
 
-        {thinkingEvents.length > 0 && (
+        {/* 流式思考过程 - 可拖拽调整高度 */}
+        {isStreaming && streamingThinking && (
+          <div className="mt-0.5 rounded-lg border border-primary/20 bg-primary/5 text-xs relative group">
+            <div
+              className="flex items-center justify-center h-4 cursor-ns-resize hover:bg-primary/10 transition-colors rounded-t-lg"
+              onMouseDown={handleDrag}
+            >
+              <div className={cn("w-8 h-0.5 rounded-full bg-primary/30", isDragging && "bg-primary/60")} />
+            </div>
+            <div className="px-3 pb-2 overflow-y-auto" style={{ maxHeight: thinkingHeight - 16 }}>
+              <p className="text-muted-foreground whitespace-pre-wrap">{streamingThinking}</p>
+            </div>
+          </div>
+        )}
+
+        {/* 思考过程（思考完成后） */}
+        {thinkingEvents.length > 0 && !isStreaming && (
           <div className="mt-0.5">
             <ThinkingChain events={thinkingEvents} />
           </div>

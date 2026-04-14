@@ -62,7 +62,7 @@ export function ThinkingChain({ events }: ThinkingChainProps) {
                     {format(new Date(event.timestamp), "HH:mm:ss")}
                   </span>
                 </div>
-                <p className="whitespace-pre-wrap text-muted-foreground">{event.content}</p>
+                <p className="whitespace-pre-wrap text-muted-foreground max-h-32 overflow-y-auto">{event.content}</p>
               </div>
             ))}
           </div>

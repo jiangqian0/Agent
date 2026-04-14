@@ -118,21 +118,20 @@ async def get_session_memories(session_id: str, memory_type: str = None):
 @router.get("/{session_id}/tool-logs")
 async def get_session_tool_logs(session_id: str):
     agent = get_agent()
-    logs = agent.get_tool_log()
-    # Return the most recent 50 logs for this session
+    logs = agent.get_tool_log(session_id)
     tool_logs = [
         {
-            "id": f"tool-{log.get('timestamp', '')}-{i}",
+            "id": log.get("id", f"tool-{log.get('timestamp', '')}-{i}"),
             "toolName": log.get("tool", "unknown"),
             "toolProvider": "skill",
             "inputParams": {"instruction": log.get("instruction", "")},
             "output": {"result": log.get("result", "")},
             "error": None if log.get("success") else log.get("result", ""),
-            "durationMs": None,
+            "durationMs": log.get("duration_ms"),
             "status": "completed" if log.get("success") else "error",
-            "createdAt": log.get("timestamp", ""),
+            "createdAt": log.get("timestamp", 0) if isinstance(log.get("timestamp"), str) else log.get("created_at", 0),
         }
-        for i, log in enumerate(logs[-50:])
+        for i, log in enumerate(logs)
     ]
     return {"logs": tool_logs, "total": len(tool_logs)}
 
@@ -140,16 +139,55 @@ async def get_session_tool_logs(session_id: str):
 @router.get("/{session_id}/file-changes")
 async def get_session_file_changes(session_id: str):
     agent = get_agent()
-    changes = agent.get_file_changes()
+    changes = agent.get_file_changes(session_id)
     file_changes = [
         {
-            "id": f"fc-{change.get('timestamp', '')}-{i}",
+            "id": change.get("id", f"fc-{change.get('timestamp', '')}-{i}"),
             "filePath": change.get("path", ""),
             "changeType": change.get("action", "modify"),
             "oldContent": change.get("old_content"),
             "newContent": change.get("new_content"),
-            "createdAt": change.get("timestamp", ""),
+            "createdAt": change.get("timestamp", 0) if isinstance(change.get("timestamp"), str) else change.get("created_at", 0),
         }
-        for i, change in enumerate(changes[-50:])
+        for i, change in enumerate(changes)
     ]
     return {"changes": file_changes, "total": len(file_changes)}
+
+
+@router.get("/{session_id}/collab-events")
+async def get_session_collab_events(session_id: str):
+    agent = get_agent()
+    events = agent.get_collab_events(session_id)
+    collab_events = [
+        {
+            "id": event.get("id", f"collab-{event.get('created_at', '')}-{i}"),
+            "type": event.get("event_type", event.get("type", "")),
+            "content": event.get("content", ""),
+            "data": event.get("data", {}),
+            "timestamp": event.get("timestamp", "") or (event.get("created_at", 0) if isinstance(event.get("created_at"), int) else ""),
+        }
+        for i, event in enumerate(events)
+    ]
+    return {"events": collab_events, "total": len(collab_events)}
+
+
+@router.get("/{session_id}/hook-events")
+async def get_session_hook_events(session_id: str):
+    agent = get_agent()
+    events = agent.get_hook_events(session_id)
+    hook_events = [
+        {
+            "id": event.get("id", f"hook-{event.get('created_at', '')}-{i}"),
+            "type": event.get("event_type", event.get("type", "")),
+            "content": event.get("message", ""),
+            "data": {
+                "level": event.get("level", ""),
+                "hook": event.get("hook", ""),
+                "skill": event.get("skill", ""),
+                **(event.get("data", {}) or {})
+            },
+            "timestamp": event.get("timestamp", "") or (event.get("created_at", 0) if isinstance(event.get("created_at"), int) else ""),
+        }
+        for i, event in enumerate(events)
+    ]
+    return {"events": hook_events, "total": len(hook_events)}

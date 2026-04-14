@@ -1,8 +1,6 @@
 """
 智能记忆提取器 - Smart Memory Extractor
 
-相比旧版（仅从 reflection 提取），新版本：
-
 1. 主动提取 (Proactive Extraction)
    - 从用户消息中提取偏好、约束、项目信息
    - 从工具执行结果中提取成功模式

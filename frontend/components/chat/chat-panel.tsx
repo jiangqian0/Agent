@@ -10,6 +10,7 @@ import { PersonaPanel } from "./persona-panel"
 import { CollabPanel } from "./collab-panel"
 import { HookPanel } from "./hook-panel"
 import { StreamIndicator } from "./stream-indicator"
+import { ToolSelectorPanel } from "./tool-selector-panel"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useStreamStore } from "@/lib/stores/stream-store"
 import { useModelStore, MODEL_BASE_URLS } from "@/lib/stores/model-store"
@@ -26,10 +27,11 @@ import {
 } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { AlertCircle, Zap, Square, Loader2 } from "lucide-react"
+import { AlertCircle, Zap, Square, Loader2, Wrench, X } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { useAgentStore } from "@/lib/stores/model-store"
 import { ApiKeyConfigModal } from "@/components/api-key-config-modal"
+import { Badge } from "@/components/ui/badge"
 
 interface ChatPanelProps {
   sessionId: string
@@ -65,17 +67,26 @@ export function ChatPanel({ sessionId, selectedModel, agentSlug }: ChatPanelProp
     updateMessage,
     appendEvent,
     appendToolLog,
+    updateToolLog,
     appendMemory,
     appendFileChange,
     clearCurrentSession,
     setMessages,
+    setCollabEvents,
+    setHookEvents,
+    collabEvents,
+    hookEvents,
+    appendCollabEvent,
+    appendHookEvent,
   } = useStreamStore()
 
   const [rightTab, setRightTab] = React.useState("tools")
+  const [rightTabBottom, setRightTabBottom] = React.useState("collab")
   const [currentEvent, setCurrentEvent] = React.useState<StreamEvent | undefined>(undefined)
   const [lastFailedMessage, setLastFailedMessage] = React.useState<string | null>(null)
   const [retryLoading, setRetryLoading] = React.useState(false)
   const [interruptLoading, setInterruptLoading] = React.useState(false)
+  const [rightPanelSplit, setRightPanelSplit] = React.useState(50)
 
   // ── 确认弹窗 ────────────────────────────────────────────────
   const [confirmDialog, setConfirmDialog] = React.useState<{
@@ -111,6 +122,10 @@ export function ChatPanel({ sessionId, selectedModel, agentSlug }: ChatPanelProp
     snapshotId: null,
   })
 
+  // ── 工具选择器弹窗 ─────────────────────────────────────────
+  const [toolSelectorOpen, setToolSelectorOpen] = React.useState(false)
+  const [selectedTools, setSelectedTools] = React.useState<string[]>([])
+
   // 当前 Agent 同步
   const { setAgentSlug } = useAgentStore()
   React.useEffect(() => {
@@ -124,6 +139,8 @@ export function ChatPanel({ sessionId, selectedModel, agentSlug }: ChatPanelProp
     agentApi.getToolLogs(sessionId).then(({ logs }) => logs.forEach(appendToolLog)).catch(() => {})
     agentApi.getMemories(sessionId).then(({ memories: mems }) => mems.forEach(appendMemory)).catch(() => {})
     agentApi.getFileChanges(sessionId).then(({ changes }) => changes.forEach(appendFileChange)).catch(() => {})
+    agentApi.getCollabEvents(sessionId).then(({ events }) => setCollabEvents(events as StreamEvent[])).catch(() => {})
+    agentApi.getHookEvents(sessionId).then(({ events }) => setHookEvents(events as StreamEvent[])).catch(() => {})
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId])
 
@@ -162,7 +179,7 @@ export function ChatPanel({ sessionId, selectedModel, agentSlug }: ChatPanelProp
       const currentBaseUrl = selectedModel ? MODEL_BASE_URLS[selectedModel] : undefined
 
       for await (const _event of agentApi.chat(
-        { sessionId, message: messageText, model: selectedModel, agentSlug, apiKey: currentApiKey, baseUrl: currentBaseUrl },
+        { sessionId, message: messageText, model: selectedModel, agentSlug, apiKey: currentApiKey, baseUrl: currentBaseUrl, forcedTools: selectedTools.length > 0 ? selectedTools : undefined },
         (event) => {
           setCurrentEvent(event)
           appendEvent(event)
@@ -171,9 +188,10 @@ export function ChatPanel({ sessionId, selectedModel, agentSlug }: ChatPanelProp
           const data = event.data as Record<string, unknown> | undefined
 
           if (event.type === "tool_call" && data) {
+            const toolName = String(data.toolName ?? data.tool_name ?? "unknown")
             appendToolLog({
               id: `tool-${Date.now()}-${Math.random()}`,
-              toolName: String(data.toolName ?? data.tool_name ?? "unknown"),
+              toolName,
               toolProvider: String(data.provider ?? "unknown"),
               inputParams: (data.params as Record<string, unknown>) || {},
               status: "running",
@@ -182,16 +200,12 @@ export function ChatPanel({ sessionId, selectedModel, agentSlug }: ChatPanelProp
           }
 
           if (event.type === "tool_result" && data) {
-            appendToolLog({
-              id: `tool-result-${Date.now()}-${Math.random()}`,
-              toolName: String(data.toolName ?? data.tool_name ?? "unknown"),
-              toolProvider: String(data.provider ?? "unknown"),
-              inputParams: {},
+            const toolName = String(data.toolName ?? data.tool_name ?? "unknown")
+            updateToolLog(toolName, {
               output: data.result as Record<string, unknown>,
               status: data.error ? "error" : "completed",
               error: data.error as string | undefined,
               durationMs: data.duration_ms as number | undefined,
-              createdAt: event.timestamp,
             })
           }
 
@@ -217,6 +231,14 @@ export function ChatPanel({ sessionId, selectedModel, agentSlug }: ChatPanelProp
             })
           }
 
+          if (event.type === "agent_register" || event.type === "agent_status" || event.type === "agent_transfer" || event.type === "agent_result" || event.type === "collab_complete") {
+            appendCollabEvent(event)
+          }
+
+          if (event.type === "hook_alert" || event.type === "hook_log" || event.type === "hook_performance") {
+            appendHookEvent(event)
+          }
+
           if (event.type === "needs_confirmation" && data) {
             setConfirmDialog({
               open: true,
@@ -237,6 +259,8 @@ export function ChatPanel({ sessionId, selectedModel, agentSlug }: ChatPanelProp
             assistantText = event.content
           } else if (event.type === "error") {
             assistantText = assistantText ? `${assistantText}\n${event.content}` : event.content
+          } else if (event.type === "stopped") {
+            assistantText = assistantText || "[已停止] Agent 已被用户打断"
           }
         }
       )) {
@@ -374,7 +398,7 @@ export function ChatPanel({ sessionId, selectedModel, agentSlug }: ChatPanelProp
   const sendModeConfirm = async (approved: boolean) => {
     setConfirmLoading(true)
     try {
-      await fetch("/api/confirm-mode", {
+      await fetch("/api/chat/confirm-mode", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -391,9 +415,9 @@ export function ChatPanel({ sessionId, selectedModel, agentSlug }: ChatPanelProp
   const mode = modeDialog.mode
 
   return (
-    <div className="flex min-h-0 flex-1 h-full overflow-hidden">
+    <div className="flex h-screen w-full overflow-hidden">
       {/* ── 主对话区 ─────────────────────────────────────── */}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col h-full overflow-hidden">
+      <div className="flex flex-col flex-1 min-w-0 h-full overflow-hidden">
         {/* 顶部工具栏 */}
         {isStreaming && (
           <div className="flex items-center gap-2 border-b px-4 py-2 bg-destructive/5 shrink-0">
@@ -425,7 +449,7 @@ export function ChatPanel({ sessionId, selectedModel, agentSlug }: ChatPanelProp
         )}
 
         {/* 消息列表 */}
-        <div className="min-h-0 flex-1 overflow-y-auto flex flex-col justify-center">
+        <div className="flex-1 min-h-0 overflow-hidden">
           <MessageList
             messages={messages}
             isStreaming={isStreaming}
@@ -433,8 +457,8 @@ export function ChatPanel({ sessionId, selectedModel, agentSlug }: ChatPanelProp
           />
         </div>
 
-        {/* 打字指示器 */}
-        {isStreaming && <StreamIndicator thinkingText={lastThinkingText} />}
+        {/* 打字指示器 - 仅显示动画和打断按钮 */}
+        {isStreaming && <StreamIndicator thinkingText={lastThinkingText} onInterrupt={handleInterrupt} />}
 
         {/* 失败重试条 */}
         {lastFailedMessage && (
@@ -464,44 +488,121 @@ export function ChatPanel({ sessionId, selectedModel, agentSlug }: ChatPanelProp
         )}
 
         {/* 输入框 */}
-        <div className="shrink-0 border-t bg-gradient-surface mt-3 p-3">
-          <ChatInput onSend={handleSend} disabled={false} isStreaming={isStreaming} />
+        <div className="shrink-0 border-t bg-gradient-surface">
+          {selectedTools.length > 0 && (
+            <div className="flex items-center gap-2 px-3 py-1.5 border-b bg-muted/30">
+              <Wrench className="h-3.5 w-3.5 text-muted-foreground" />
+              <span className="text-xs text-muted-foreground">优先工具:</span>
+              <div className="flex items-center gap-1 flex-wrap">
+                {selectedTools.map((tool) => (
+                  <Badge key={tool} variant="secondary" className="text-xs gap-1 h-5 pl-1.5">
+                    {tool}
+                    <button
+                      onClick={() => setSelectedTools(selectedTools.filter((t) => t !== tool))}
+                      className="ml-0.5 rounded-sm hover:bg-muted p-0.5"
+                    >
+                      <X className="h-2.5 w-2.5" />
+                    </button>
+                  </Badge>
+                ))}
+              </div>
+              <button
+                onClick={() => setToolSelectorOpen(true)}
+                className="ml-auto text-xs text-muted-foreground hover:text-foreground"
+              >
+                + 添加
+              </button>
+            </div>
+          )}
+          <div className="p-3 flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setToolSelectorOpen(true)}
+              className="gap-1.5 text-xs"
+            >
+              <Wrench className="h-3.5 w-3.5" />
+              选择工具
+            </Button>
+            <div className="flex-1">
+              <ChatInput onSend={handleSend} disabled={false} isStreaming={isStreaming} />
+            </div>
+          </div>
         </div>
       </div>
 
-      {/* ── 右侧面板（固定宽度 548px）────────────────────── */}
+      {/* ── 右侧面板（上下两栏，各 3 个面板）────────────────── */}
       <div className="h-full border-l bg-card flex flex-col w-[548px] shrink-0">
-        <Tabs value={rightTab} onValueChange={setRightTab} className="flex flex-col h-full">
-          <TabsList className="w-full grid grid-cols-6 rounded-none border-b bg-muted/50 h-10">
-            <TabsTrigger value="tools" className="text-[11px] py-1.5 rounded-sm">工具</TabsTrigger>
-            <TabsTrigger value="memory" className="text-[11px] py-1.5 rounded-sm">记忆</TabsTrigger>
-            <TabsTrigger value="files" className="text-[11px] py-1.5 rounded-sm">文件</TabsTrigger>
-            <TabsTrigger value="collab" className="text-[11px] py-1.5 rounded-sm">协作</TabsTrigger>
-            <TabsTrigger value="hooks" className="text-[11px] py-1.5 rounded-sm">Hook</TabsTrigger>
-            <TabsTrigger value="persona" className="text-[11px] py-1.5 rounded-sm">人格</TabsTrigger>
-          </TabsList>
+        {/* 上栏：工具、记忆、文件 */}
+        <div className="flex flex-col border-b" style={{ height: `${rightPanelSplit}%` }}>
+          <Tabs value={rightTab} onValueChange={setRightTab} className="flex flex-col h-full">
+            <TabsList className="w-full grid grid-cols-3 rounded-none border-b bg-muted/50 h-10">
+              <TabsTrigger value="tools" className="text-[15px] py-1.5 rounded-sm">工具</TabsTrigger>
+              <TabsTrigger value="memory" className="text-[15px] py-1.5 rounded-sm">记忆</TabsTrigger>
+              <TabsTrigger value="files" className="text-[15px] py-1.5 rounded-sm">文件</TabsTrigger>
+            </TabsList>
+            <div className="flex-1 overflow-hidden">
+              <TabsContent value="tools" className="h-full m-0">
+                <ToolLogPanel logs={toolLogs} currentEvent={currentEvent} />
+              </TabsContent>
+              <TabsContent value="memory" className="h-full m-0">
+                <MemoryPanel memories={memories} />
+              </TabsContent>
+              <TabsContent value="files" className="h-full m-0">
+                <FileChangePanel changes={fileChanges} />
+              </TabsContent>
+            </div>
+          </Tabs>
+        </div>
 
-          <div className="flex-1 overflow-hidden">
-            <TabsContent value="tools" className="h-full m-0">
-              <ToolLogPanel logs={toolLogs} currentEvent={currentEvent} />
-            </TabsContent>
-            <TabsContent value="memory" className="h-full m-0">
-              <MemoryPanel memories={memories} />
-            </TabsContent>
-            <TabsContent value="files" className="h-full m-0">
-              <FileChangePanel changes={fileChanges} />
-            </TabsContent>
-            <TabsContent value="collab" className="h-full m-0">
-              <CollabPanel events={currentTurnEvents} currentEvent={currentEvent} />
-            </TabsContent>
-            <TabsContent value="hooks" className="h-full m-0">
-              <HookPanel events={currentTurnEvents} currentEvent={currentEvent} />
-            </TabsContent>
-            <TabsContent value="persona" className="h-full m-0">
-              <PersonaPanel agentSlug={agentSlug} />
-            </TabsContent>
-          </div>
-        </Tabs>
+        {/* 可拖拽分隔条 */}
+        <div
+          className="h-2 bg-muted/30 hover:bg-primary/20 cursor-row-resize flex items-center justify-center group active:bg-primary/30 select-none"
+          onMouseDown={(e) => {
+            const startY = e.clientY
+            const startSplit = rightPanelSplit
+            const containerHeight = (e.currentTarget.parentElement as HTMLElement).offsetHeight
+
+            const onMouseMove = (moveEvent: MouseEvent) => {
+              const deltaY = moveEvent.clientY - startY
+              const deltaPercent = (deltaY / containerHeight) * 100
+              const newSplit = Math.min(80, Math.max(20, startSplit + deltaPercent))
+              setRightPanelSplit(newSplit)
+            }
+
+            const onMouseUp = () => {
+              document.removeEventListener("mousemove", onMouseMove)
+              document.removeEventListener("mouseup", onMouseUp)
+            }
+
+            document.addEventListener("mousemove", onMouseMove)
+            document.addEventListener("mouseup", onMouseUp)
+          }}
+        >
+          <div className="h-0.5 w-12 rounded-full bg-muted-foreground/30 group-hover:bg-primary transition-colors" />
+        </div>
+
+        {/* 下栏：协作、Hook、人格 */}
+        <div className="flex flex-col flex-1 min-h-0" style={{ height: `${100 - rightPanelSplit}%` }}>
+          <Tabs value={rightTabBottom} onValueChange={setRightTabBottom} className="flex flex-col h-full">
+            <TabsList className="w-full grid grid-cols-3 rounded-none border-b bg-muted/50 h-10">
+              <TabsTrigger value="collab" className="text-[15px] py-1.5 rounded-sm">协作</TabsTrigger>
+              <TabsTrigger value="hooks" className="text-[15px] py-1.5 rounded-sm">Hook</TabsTrigger>
+              <TabsTrigger value="persona" className="text-[15px] py-1.5 rounded-sm">人格</TabsTrigger>
+            </TabsList>
+            <div className="flex-1 overflow-hidden">
+              <TabsContent value="collab" className="h-full m-0">
+                <CollabPanel events={[...collabEvents, ...currentTurnEvents]} currentEvent={currentEvent} />
+              </TabsContent>
+              <TabsContent value="hooks" className="h-full m-0">
+                <HookPanel events={[...hookEvents, ...currentTurnEvents]} currentEvent={currentEvent} />
+              </TabsContent>
+              <TabsContent value="persona" className="h-full m-0">
+                <PersonaPanel agentSlug={agentSlug} />
+              </TabsContent>
+            </div>
+          </Tabs>
+        </div>
       </div>
 
       {/* ── 确认弹窗 ─────────────────────────────────────── */}
@@ -698,11 +799,18 @@ export function ChatPanel({ sessionId, selectedModel, agentSlug }: ChatPanelProp
         errorMessage={apiKeyModal.error}
         onSave={(keys) => {
           setApiKeys(keys)
-          // 保存后立即重试上一次失败的消息
           if (lastFailedMessage) {
             handleRetry()
           }
         }}
+      />
+
+      {/* ── 工具选择器弹窗 ─────────────────────────────────── */}
+      <ToolSelectorPanel
+        open={toolSelectorOpen}
+        onOpenChange={setToolSelectorOpen}
+        onToolSelected={setSelectedTools}
+        selectedTools={selectedTools}
       />
     </div>
   )

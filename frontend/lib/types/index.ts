@@ -178,6 +178,8 @@ export interface ChatRequest {
   apiKey?: string
   /** 前端手动配置的 Base URL（配合 apiKey 使用） */
   baseUrl?: string
+  /** 强制的工具列表（来自用户手动选择） */
+  forcedTools?: string[]
 }
 
 export interface ToolWhitelistItem {

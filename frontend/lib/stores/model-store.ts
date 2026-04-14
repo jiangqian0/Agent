@@ -4,7 +4,7 @@ import { persist } from "zustand/middleware"
 // Shared model selection state accessible from both sidebar and chat panel
 export const MODEL_OPTIONS = [
   { label: "DeepSeek V3", value: "deepseek-chat" },
-  { label: "Qwen3-Max (国际版)", value: "qwen-plus" },
+  { label: "Qwen3-Max (国际版)", value: "qwen3-max" },
   { label: "GPT-4o", value: "gpt-4o" },
   { label: "GPT-4o-mini", value: "gpt-4o-mini" },
   { label: "Claude 3.5 Sonnet", value: "claude-3-5-sonnet" },
@@ -15,7 +15,7 @@ export const MODEL_OPTIONS = [
 /** 各模型对应的 API Base URL（前端 Key 模式时使用） */
 export const MODEL_BASE_URLS: Record<string, string> = {
   "deepseek-chat": "https://api.deepseek.com/v1",
-  "qwen-plus": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+  "qwen3-max": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
   "gpt-4o": "https://api.openai.com/v1",
   "gpt-4o-mini": "https://api.openai.com/v1",
   "claude-3-5-sonnet": "https://api.anthropic.com/v1",

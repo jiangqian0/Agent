@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
-from typing import Optional
+from typing import Optional, List
 import json
 import sys
 import os
@@ -16,36 +16,54 @@ router = APIRouter(prefix="/chat", tags=["chat"])
 _token_usage = {"total_tokens": 0, "total_cost": 0.0}
 
 
-def _run_with_model(agent, user_task: str, model: Optional[str], api_key: Optional[str] = None, base_url: Optional[str] = None):
+def _run_with_model(agent, user_task: str, model: Optional[str], api_key: Optional[str] = None, base_url: Optional[str] = None, forced_tools: Optional[List[str]] = None):
     """Run agent stream, temporarily overriding the model/client if requested."""
-    # 临时替换 API Key（前端配置优先于环境变量）
     original_client = None
-    if api_key:
+    original_model = None
+
+    # 当选择了特定模型时，需要配置对应的 client
+    if model:
+        from app.core.config import get_settings
+        settings = get_settings()
+        llm_config = settings.get_llm_config()
+
+        # 如果前端传了 api_key，优先使用前端的配置
+        # 否则根据选择的模型使用后端配置的对应参数
+        final_api_key = api_key if api_key else llm_config.api_key
+
+        # 根据模型选择正确的 base_url
+        model_base_urls = {
+            "qwen3-max": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+            "deepseek-chat": "https://api.deepseek.com/v1",
+            "gpt-4o": "https://api.openai.com/v1",
+            "gpt-4o-mini": "https://api.openai.com/v1",
+            "claude-3-5-sonnet": "https://api.anthropic.com/v1",
+            "gemini-2.0-flash": "https://generativelanguage.googleapis.com/v1beta/openai/",
+            "o3-mini": "https://api.openai.com/v1",
+        }
+        final_base_url = base_url if base_url else model_base_urls.get(model, llm_config.base_url)
+
         try:
             from openai import OpenAI
-            # base_url 优先用前端的，其次用后端配置的
-            final_base_url = base_url or "https://api.deepseek.com/v1"
             original_client = agent.client
-            agent.client = OpenAI(api_key=api_key, base_url=final_base_url)
-            print(f"[Chat] 使用前端配置的 API Key（model={model}, base_url={final_base_url}）")
+            original_model = agent.model
+            agent.client = OpenAI(api_key=final_api_key, base_url=final_base_url)
+            agent.model = model
+            print(f"[Chat] 使用模型 {model}（base_url={final_base_url}）")
         except Exception as e:
-            print(f"[Chat] 创建临时 API Key 客户端失败: {e}")
+            print(f"[Chat] 创建 API 客户端失败: {e}")
+            if original_client:
+                agent.client = original_client
+            if original_model:
+                agent.model = original_model
 
-    if model:
-        original = agent.model
-        agent.model = model
-        try:
-            yield from agent.run_stream(user_task)
-        finally:
-            agent.model = original
-            if api_key and original_client:
-                agent.client = original_client
-    else:
-        try:
-            yield from agent.run_stream(user_task)
-        finally:
-            if api_key and original_client:
-                agent.client = original_client
+    try:
+        yield from agent.run_stream(user_task, forced_tools=forced_tools)
+    finally:
+        if original_client:
+            agent.client = original_client
+        if original_model:
+            agent.model = original_model
 
 
 def estimate_tokens(text: str) -> int:
@@ -183,7 +201,7 @@ async def chat_stream(request: ChatRequest):
     async def generate():
         nonlocal full_response
         try:
-            for chunk in _run_with_model(agent, request.message, request.model, request.api_key, request.base_url):
+            for chunk in _run_with_model(agent, request.message, request.model, request.api_key, request.base_url, request.forced_tools):
                 if chunk:
                     yield f"data: {chunk}\n\n"
 
@@ -220,19 +238,47 @@ async def chat_stream(request: ChatRequest):
             # Do NOT re-raise — let the stream end normally so the client
             # receives the error event before the connection closes.
 
-    return StreamingResponse(generate(), media_type="text/event-stream")
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={
+            "X-Accel-Buffering": "no",
+            "Cache-Control": "no-cache, no-transform",
+        },
+    )
 
 
 @router.post("/interrupt")
 async def chat_interrupt():
     """打断当前正在进行的 Agent 流。
-    
+
     设置 agent._interrupted = True，让 run_stream 在下次迭代检测到后停止。
     """
     agent = get_agent()
     agent._interrupted = True
     print("[Chat] 打断信号已发送")
     return {"status": "ok", "message": "打断信号已发送"}
+
+
+@router.post("/confirm-mode")
+async def chat_confirm_mode(request: dict):
+    """确认或拒绝多 Agent 模式建议。
+
+    前端弹窗确认后调用此接口，设置 agent._mode_confirm_result，
+    让 run_stream 中等待的确认逻辑继续执行。
+    """
+    agent = get_agent()
+    mode = request.get("mode", "single")
+    approved = request.get("approved", False)
+
+    if approved:
+        agent._mode_confirm_result = "approved"
+        print(f"[Chat] 用户确认多 Agent 模式: {mode}")
+    else:
+        agent._mode_confirm_result = "rejected"
+        print(f"[Chat] 用户拒绝多 Agent 模式，回退到 single")
+
+    return {"status": "ok", "mode": mode, "approved": approved}
 
 
 @router.post("/append")

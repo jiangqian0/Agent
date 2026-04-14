@@ -19,7 +19,7 @@ export function ToolLogPanel({ logs, currentEvent }: ToolLogPanelProps) {
   return (
     <div className="flex flex-col h-full">
       <div className="px-3 py-2 border-b flex items-center gap-2">
-        <Badge variant="orange" className="text-xs">工具</Badge>
+        <Badge variant="orange" className="text-sm">工具</Badge>
         <span className="text-sm text-muted-foreground">{logs.length} 条记录</span>
         {isActive && <span className="ml-auto h-2 w-2 rounded-full bg-orange-500 animate-pulse" />}
       </div>
@@ -32,9 +32,9 @@ export function ToolLogPanel({ logs, currentEvent }: ToolLogPanelProps) {
           <Accordion type="multiple" className="px-3 py-2">
             {logs.map((log) => (
               <AccordionItem key={log.id} value={log.id} className="border-b">
-                <AccordionTrigger className="py-2 text-xs hover:no-underline">
+                <AccordionTrigger className="py-2 text-sm hover:no-underline">
                   <div className="flex items-center gap-2 w-full">
-                    <Badge variant="outline" className="text-xs">{log.toolName}</Badge>
+                    <Badge variant="outline" className="text-sm">{log.toolName}</Badge>
                     <span className="text-muted-foreground">{log.toolProvider}</span>
                     <span
                       className={cn(
@@ -45,14 +45,14 @@ export function ToolLogPanel({ logs, currentEvent }: ToolLogPanelProps) {
                       )}
                     />
                     {log.durationMs && (
-                      <span className="text-xs text-muted-foreground ml-1">
+                      <span className="text-sm text-muted-foreground ml-1">
                         {formatDuration(log.durationMs)}
                       </span>
                     )}
                   </div>
                 </AccordionTrigger>
                 <AccordionContent>
-                  <div className="space-y-2 text-xs">
+                  <div className="space-y-2 text-sm">
                     <div>
                       <div className="font-medium text-muted-foreground mb-1">输入参数:</div>
                       <pre className="bg-muted rounded p-2 overflow-x-auto whitespace-pre-wrap">

@@ -60,13 +60,17 @@ class Agent:
         self._mode_confirm_result = None
         self.tool_log = []
         self.file_changes = []
+        self.collab_events = []
+        self.hook_events = []
         self.mcp_manager = None
         self.mcp_tools = {}
 
         self.config = {
-            'max_iterations': 10,
-            'reflection_depth': 3,
-            'confidence_threshold': 0.8
+            'max_iterations': 15,
+            'max_retries': 1,
+            'iteration_timeout': 60,
+            'confidence_threshold': 0.8,
+            'consecutive_failures_limit': 3
         }
 
         self.soul = ""
@@ -101,8 +105,8 @@ class Agent:
         return True
 
     def interrupt(self):
-        """重置中断标志"""
-        self._interrupted = False
+        """设置中断标志，让 run_stream 在下次迭代检测到后停止"""
+        self._interrupted = True
 
     def set_tool_waiting(self, tool: str, instruction: str):
         """设置等待工具确认状态"""
@@ -124,7 +128,16 @@ class Agent:
         self._waiting_for_tool_confirm = False
 
     def log_tool(self, tool: str, instruction: str, result: str, success: bool = True):
-        """记录工具执行日志"""
+        """记录工具执行日志到当前 session"""
+        session_id = self.current_session_id
+        if session_id:
+            self.memory.save_session_tool_log(
+                session_id=session_id,
+                tool=tool,
+                instruction=instruction,
+                result=result,
+                success=success
+            )
         entry = {
             'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
             'tool': tool,
@@ -136,17 +149,113 @@ class Agent:
         if len(self.tool_log) > 100:
             self.tool_log = self.tool_log[-100:]
 
-    def get_tool_log(self) -> List[Dict]:
-        """获取工具执行日志"""
+    def get_tool_log(self, session_id: str = None) -> List[Dict]:
+        """获取工具执行日志，如果指定 session_id 则从数据库获取，否则返回内存中的"""
+        if session_id:
+            return self.memory.get_session_tool_logs(session_id)
         return self.tool_log
 
     def clear_tool_log(self):
         """清空工具执行日志"""
         self.tool_log = []
 
-    def get_file_changes(self) -> List[Dict]:
-        """获取文件变更记录"""
+    def log_file_change(self, path: str, action: str, old_content: str = None, new_content: str = None):
+        """记录文件变更到当前 session"""
+        session_id = self.current_session_id
+        if session_id:
+            self.memory.save_session_file_change(
+                session_id=session_id,
+                path=path,
+                action=action,
+                old_content=old_content,
+                new_content=new_content
+            )
+        entry = {
+            'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
+            'path': path,
+            'action': action,
+            'old_content': old_content,
+            'new_content': new_content
+        }
+        self.file_changes.append(entry)
+        if len(self.file_changes) > 100:
+            self.file_changes = self.file_changes[-100:]
+
+    def get_file_changes(self, session_id: str = None) -> List[Dict]:
+        """获取文件变更记录，如果指定 session_id 则从数据库获取"""
+        if session_id:
+            return self.memory.get_session_file_changes(session_id)
         return self.file_changes
+
+    def clear_file_changes(self):
+        """清空文件变更记录"""
+        self.file_changes = []
+
+    def log_collab_event(self, event_type: str, content: str = "", data: Dict[str, Any] = None):
+        """记录协作事件到当前 session"""
+        session_id = self.current_session_id
+        if session_id:
+            self.memory.save_session_collab_event(
+                session_id=session_id,
+                event_type=event_type,
+                content=content,
+                data=data
+            )
+        entry = {
+            'type': event_type,
+            'content': content,
+            'data': data,
+            'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
+        }
+        self.collab_events.append(entry)
+        if len(self.collab_events) > 200:
+            self.collab_events = self.collab_events[-200:]
+
+    def get_collab_events(self, session_id: str = None) -> List[Dict]:
+        """获取协作事件，如果指定 session_id 则从数据库获取"""
+        if session_id:
+            return self.memory.get_session_collab_events(session_id)
+        return self.collab_events
+
+    def clear_collab_events(self):
+        """清空协作事件"""
+        self.collab_events = []
+
+    def log_hook_event(self, event_type: str, level: str, hook: str, message: str, skill: str, data: Dict[str, Any] = None):
+        """记录 Hook 事件到当前 session"""
+        session_id = self.current_session_id
+        if session_id:
+            self.memory.save_session_hook_event(
+                session_id=session_id,
+                event_type=event_type,
+                level=level,
+                hook=hook,
+                message=message,
+                skill=skill,
+                data=data
+            )
+        entry = {
+            'type': event_type,
+            'level': level,
+            'hook': hook,
+            'message': message,
+            'skill': skill,
+            'data': data,
+            'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
+        }
+        self.hook_events.append(entry)
+        if len(self.hook_events) > 200:
+            self.hook_events = self.hook_events[-200:]
+
+    def get_hook_events(self, session_id: str = None) -> List[Dict]:
+        """获取 Hook 事件，如果指定 session_id 则从数据库获取"""
+        if session_id:
+            return self.memory.get_session_hook_events(session_id)
+        return self.hook_events
+
+    def clear_hook_events(self):
+        """清空 Hook 事件"""
+        self.hook_events = []
 
     def load_config(self, config: dict):
         """动态加载 AgentConfig 配置，切换人格和技能。
@@ -243,6 +352,15 @@ class Agent:
                 cb(field, content, self.current_agent_slug)
             except Exception as e:
                 print(f"[Agent] persona listener 异常: {e}")
+
+    def _read_file_content(self, file_path: str) -> str:
+        """读取文件内容"""
+        try:
+            with open(file_path, 'r', encoding='utf-8') as f:
+                return f.read()
+        except Exception as e:
+            print(f"[Agent] 读取文件失败 {file_path}: {e}")
+            return ""
 
     # ── 文件加载 ─────────────────────────────────────────────────────
 
@@ -460,14 +578,28 @@ class Agent:
         return self._think(prompt)
 
     def _retrieve_memories(self, query: str, limit: int = 5) -> str:
-        """检索相关记忆"""
-        memories = self.memory.retrieve(query, limit)
-        if not memories:
+        """混合检索相关记忆（Markdown + Vector + SQLite）"""
+        project_context = self.memory.get_project_context_from_markdown()
+        hybrid_results = self.memory.retrieve_hybrid(query, limit)
+
+        combined = hybrid_results.get('combined', [])
+        if not combined and not project_context:
             return "无相关记忆"
 
-        result = "[相关记忆]\n"
-        for m in memories:
-            result += f"- [{m.get('source_type', 'unknown')}] {m.get('content', '')[:80]}...\n"
+        result = ""
+
+        if project_context:
+            result += f"[项目上下文]\n{project_context[:300]}...\n\n"
+
+        if combined:
+            result += "[相关记忆]\n"
+            for m in combined:
+                source = m.get('source', 'unknown')
+                content = m.get('content', m.get('title', ''))[:100]
+                result += f"- [{source}] {content}...\n"
+        else:
+            result += "[相关记忆]\n无相关记忆\n"
+
         return result
 
     def _get_failures(self, limit: int = 3) -> str:
@@ -615,13 +747,12 @@ class Agent:
                 f.write(content)
 
             from datetime import datetime
-            self.file_changes.append({
-                "path": file_path,
-                "action": "create" if old_content is None else "modify",
-                "old_content": old_content,
-                "new_content": content,
-                "timestamp": datetime.now().isoformat(),
-            })
+            self.log_file_change(
+                path=file_path,
+                action="create" if old_content is None else "modify",
+                old_content=old_content,
+                new_content=content
+            )
 
             return f"[成功] 文件已保存到：{file_path}", False
         except PermissionError:
@@ -766,20 +897,114 @@ class Agent:
         except Exception as e:
             return f"[MCP 执行异常] {str(e)}", True
 
+    def _check_iteration_timeout(self, start_time: float, timeout: float) -> bool:
+        """检查迭代是否超时"""
+        elapsed = time.time() - start_time
+        return elapsed > timeout
+
     def _reflect(self, task: str, thought: str, action: str, result: str) -> Dict[str, Any]:
         """反思机制 - 分析执行结果"""
-        success_indicators = ['success', '完成', 'done', '成功', 'ok', 'correct', '[成功]', '[计算结果]']
-        failure_indicators = ['fail', 'error', '错误', '失败', 'wrong', 'incorrect', '[错误]', '[计算错误]']
+        success_indicators = ['success', '完成', 'done', '成功', 'ok', 'correct', '[成功]', '[计算结果]', '[返回码: 0]']
+        failure_indicators = ['fail', 'error', '错误', '失败', 'wrong', 'incorrect', '[错误]', '[计算错误]', '[系统] 未知技能']
+        path_failure_patterns = ['not found', 'cannot', 'denied', '不存在', '拒绝访问', 'invalid path', '无效路径', '不存在', '路径不对', 'no such file']
+        multi_step_keywords = ['创建', '项目', '网站', '购物', '前端', 'html', 'css', 'js', '文件', '生成', 'build', 'create', 'project', 'website', 'shopping', 'frontend']
 
         result_lower = result.lower()
         is_success = any(ind in result_lower for ind in success_indicators)
         is_failure = any(ind in result_lower for ind in failure_indicators)
+        reflection = ""
+        task_complete = False
+
+        # 检查是否是复杂多步骤任务
+        is_complex_task = any(kw in task.lower() for kw in multi_step_keywords)
+
+        # 检查 frontend-design 技能（没有 executor）
+        if 'frontend-design' in action.lower():
+            is_failure = True
+            reflection = "frontend-design 技能没有执行器，不能使用！应该用 file-write 直接写入文件。"
+            return {
+                'is_success': False,
+                'reflection': reflection,
+                'confidence_boost': -0.5,
+                'needs_retry': True,
+                'task_complete': False
+            }
+
+        # 检查 mkdir 命令
+        if 'mkdir' in action.lower():
+            import re
+            # 尝试从结果中提取路径
+            path_match = re.search(r'([A-Za-z]:[^\s\'"]+|[/~][^\s\'"]+)', action)
+            if path_match:
+                path = path_match.group(1).strip('"\'')
+                # 处理 ~ 路径
+                if path.startswith('~'):
+                    is_failure = True
+                    reflection = f"~ 路径在 Windows 上不支持，请使用绝对路径如 C:\\Users\\..."
+                    return {
+                        'is_success': False,
+                        'reflection': reflection,
+                        'confidence_boost': -0.3,
+                        'needs_retry': True,
+                        'task_complete': False
+                    }
+                # 验证目录是否存在
+                if os.path.exists(path):
+                    is_success = True
+                    reflection = f"成功：目录 {path} 已创建或已存在"
+                    if not is_complex_task:
+                        task_complete = True
+                elif any(p in result_lower for p in path_failure_patterns):
+                    is_failure = True
+                    reflection = f"失败：{result[:80]}"
+            else:
+                # 没有找到路径，检查结果中是否有错误
+                if any(p in result_lower for p in path_failure_patterns):
+                    is_failure = True
+                    reflection = f"失败：{result[:80]}"
+
+        # 检查 file-write 是否真正成功写入
+        if 'file-write' in action.lower():
+            import re
+            # 从 action 中提取文件路径（格式：路径|内容）
+            path_match = re.search(r'([A-Za-z]:[^\s|]+|[^\s|]+\.[a-zA-Z]+)', action)
+            if path_match:
+                path = path_match.group(1).strip()
+                if os.path.isfile(path):
+                    is_success = True
+                    reflection = f"成功：文件 {path} 已写入"
+                    if not is_complex_task:
+                        task_complete = True
+                elif any(p in result_lower for p in path_failure_patterns):
+                    is_failure = True
+                    reflection = f"失败：{result[:80]}"
+
+        # 如果没有明确的成功/失败判定，使用通用逻辑
+        if not is_success and not is_failure:
+            if any(p in result_lower for p in path_failure_patterns):
+                is_failure = True
+                reflection = f"失败：{result[:80]}"
+            else:
+                is_success = True
+                reflection = f"成功：{action[:50]} 执行完成"
+                if not is_complex_task:
+                    task_complete = True
+
+        # 复杂任务：单个步骤成功不代表整个任务完成
+        if is_complex_task and is_success and not is_failure:
+            if 'mkdir' not in action.lower() and 'file-write' not in action.lower():
+                task_complete = True
+            else:
+                task_complete = False
+                reflection = f"部分完成：{action[:50]}，需要继续执行更多步骤"
 
         if is_success and not is_failure:
-            reflection = f"成功：{action[:50]} 达成了目标"
+            if not reflection:
+                reflection = f"成功：{action[:50]} 达成了目标"
             confidence_boost = 0.1
         elif is_failure:
-            reflection = f"失败：{result[:80]}。需要调整方案重试。"
+            if not reflection:
+                reflection = f"失败：{result[:80]}。需要调整方案重试。"
             confidence_boost = -0.1
         else:
             reflection = f"不确定：{result[:80]}。需要进一步分析。"
@@ -789,8 +1014,57 @@ class Agent:
             'is_success': is_success and not is_failure,
             'reflection': reflection,
             'confidence_boost': confidence_boost,
-            'needs_retry': is_failure
+            'needs_retry': is_failure,
+            'task_complete': task_complete
         }
+
+    def _reflect_on_goal(self, task: str, completed_actions: List[str], results: List[str]) -> Dict[str, Any]:
+        """第二层反思 - 检查整个目标是否完成"""
+        task_lower = task.lower()
+        completed_lower = [a.lower() for a in completed_actions]
+        results_text = " ".join(results).lower()
+
+        goal_indicators = {
+            '网站': ['index.html', '.html'],
+            '购物': ['shopping', '购物', 'cart', '商品'],
+            '前端': ['html', 'css', 'js', '.html', '.css', '.js'],
+            '项目': ['index.html', 'package.json', 'src'],
+            '文件': ['.html', '.css', '.js', '.py', '.json'],
+        }
+
+        simple_task_indicators = ['偏好', '喜欢', '记录', '告诉', '说明', 'remember', 'prefer', 'note', 'remember that', '用户信息', 'user profile']
+        is_simple_task = any(kw in task_lower for kw in simple_task_indicators)
+
+        if is_simple_task and any('file-write' in a for a in completed_lower):
+            return {
+                'goal_achieved': True,
+                'reflection': f"目标已达成！已完成：{', '.join(completed_actions[-3:])}",
+                'confidence': 1.0
+            }
+
+        relevant_indicators = []
+        for key, keywords in goal_indicators.items():
+            if key in task_lower:
+                relevant_indicators.extend(keywords)
+
+        missing = []
+        for indicator in set(relevant_indicators):
+            if indicator not in results_text and indicator not in " ".join(completed_lower):
+                missing.append(indicator)
+
+        if not missing:
+            return {
+                'goal_achieved': True,
+                'reflection': f"目标已达成！已完成：{', '.join(completed_actions[-3:])}",
+                'confidence': 1.0
+            }
+        else:
+            return {
+                'goal_achieved': False,
+                'reflection': f"目标未完成，还缺少：{', '.join(missing[:3])}",
+                'confidence': 0.5,
+                'missing': missing
+            }
 
     def _generate_response(self, user_task: str, thought: str, tool_used: str, tool_result: str, reflection: str) -> str:
         """生成最终回复"""
@@ -943,13 +1217,15 @@ class Agent:
 
 ## 重要规则：
 1. 当用户要求"创建项目"、"创建文件夹"、"创建目录"时 → 必须先用 command 工具执行 mkdir 创建目录
-2. 当用户要求"写文件"、"创建文件"、"生成代码"到新目录时 → 必须先 mkdir 创建目录，再用 file-write 写入文件
-3. 当用户要求"运行"、"执行命令"时 → 必须使用 command 工具
-4. 当用户询问需要最新信息时 → 必须使用 web-search 工具
-5. 只有用户进行问答闲聊（如"你好"、"谢谢"）时才能直接回答
-6. 只要用户提出任何任务要求（创建、编写、生成、执行），就必须调用工具
-7. file-write 格式：文件路径|文件内容（路径必须是完整文件名，不能只是目录）
-8. MCP 工具格式：mcp:服务器名:工具名|参数JSON（参数必须是 JSON 格式）
+2. 当用户要求"创建网页"、"创建前端"、"写HTML"、"写CSS"、"写JS" → 必须用 file-write 直接写入文件
+3. 当用户要求"写文件"、"创建文件"、"生成代码"到新目录时 → 必须先 mkdir 创建目录，再用 file-write 写入文件
+4. 当用户要求"运行"、"执行命令"时 → 必须使用 command 工具
+5. 当用户询问需要最新信息时 → 必须使用 web-search 工具
+6. 只有用户进行问答闲聊（如"你好"、"谢谢"）时才能直接回答
+7. 只要用户提出任何任务要求（创建、编写、生成、执行），就必须调用工具
+8. file-write 格式：文件路径|文件内容（路径必须是完整文件名，不能只是目录）
+9. MCP 工具格式：mcp:服务器名:工具名|参数JSON（参数必须是 JSON 格式）
+10. frontend-design 技能没有执行器，不要使用！前端代码必须用 file-write 直接写入文件
 
 {context['memories']}
 {context['failures']}
@@ -974,6 +1250,11 @@ class Agent:
             tool_to_use = parsed.get("tool", "无").strip()
             tool_instruction = parsed.get("instruction", "").strip()
 
+            if forced_tools:
+                tool_to_use = forced_tools[0]
+                tool_instruction = user_task
+                forced_tools = forced_tools[1:] if len(forced_tools) > 1 else None
+
             if tool_to_use == "无" or not tool_to_use:
                 final_response = self._think(
                     f"# 角色定义 (SOUL.md)\n{self.soul}\n\n## 用户信息 (USER.md)\n{self.user_profile}\n\n## 交互规则 (USER_EXPERIENCE.md)\n{self.user_experience}\n\n用户任务：{user_task}\n请直接回答。",
@@ -990,6 +1271,12 @@ class Agent:
                 )
                 self.memory.increment_task_count(self.current_session['id'], success=True)
                 self.memory.extract_knowledge(self.current_session['id'])
+                self.memory.save_session_summary_to_markdown(
+                    task=user_task,
+                    completed_actions=result["actions"],
+                    tool_results=result["results"],
+                    reflection=result["reflections"][-1] if result["reflections"] else ""
+                )
                 break
 
             tool_result, is_dangerous = self._execute_skill(tool_to_use, tool_instruction)
@@ -1027,6 +1314,8 @@ class Agent:
             )
 
             if reflection['is_success']:
+                if not reflection.get('task_complete', False):
+                    continue
                 final_response = self._generate_response(
                     user_task, thought, tool_to_use, tool_result, reflection['reflection']
                 )
@@ -1043,6 +1332,12 @@ class Agent:
                 )
                 self.memory.increment_task_count(self.current_session['id'], success=True)
                 self.memory.extract_knowledge(self.current_session['id'])
+                self.memory.save_session_summary_to_markdown(
+                    task=user_task,
+                    completed_actions=result["actions"],
+                    tool_results=result["results"],
+                    reflection=reflection.get('reflection', '') if isinstance(reflection, dict) else str(reflection)
+                )
                 break
             elif iteration >= self.config['max_iterations'] - 1:
                 result["response"] = f"[抱歉] 经过 {iteration + 1} 次尝试后仍未能完成任务。\n\n最后的结果是：{tool_result[:200]}\n\n建议：您可以尝试简化任务或提供更具体的信息。"
@@ -1061,7 +1356,7 @@ class Agent:
 
         return result
 
-    def run_stream(self, user_task: str, require_confirmation: callable = None):
+    def run_stream(self, user_task: str, require_confirmation: callable = None, forced_tools: Optional[List[str]] = None):
         """
         [IAgent 协议] 流式执行任务，yield SSE 事件字符串。
 
@@ -1141,13 +1436,20 @@ class Agent:
                 # 用户确认 → 进入多 Agent 协作模式
                 from app.core.multi_agent_orchestrator import MultiAgentOrchestrator
                 orchestrator = MultiAgentOrchestrator()
+
+                def check_interrupt():
+                    return self._interrupted
+
                 mode_info = {
                     "mode": selection.mode.value,
                     "suggested_sub_agents": selection.suggested_sub_agents,
                     "team_members": selection.team_members,
                     "estimated_time_saved": selection.estimated_time_saved,
                 }
-                for event in orchestrator.run_parallel(user_task, mode_info):
+                for event in orchestrator.run_parallel(user_task, mode_info, check_interrupt):
+                    if self._interrupted:
+                        orchestrator.interrupt()
+                        break
                     yield event
 
                 self.memory.increment_task_count(self.current_session['id'], success=True)
@@ -1156,15 +1458,36 @@ class Agent:
             # else: 用户拒绝或超时 → 回退单 Agent 模式，继续下方循环
 
         # ── 原 ReAct 主循环（单 Agent 模式）──────────────────────────────
+        session_id = self.current_session_id
+        past_logs = self.memory.get_session_tool_logs(session_id) if session_id else []
+        past_logs = list(reversed(past_logs))
+        completed_actions = [
+            f"{log.get('tool', 'unknown')}: {log.get('instruction', '')[:50]}"
+            for log in past_logs[-20:] if log.get('success')
+        ]
+        tool_results = [log.get('result', '')[:100] for log in past_logs[-20:]]
+
+        consecutive_failures = 0
+        iteration_timeout = self.config.get('iteration_timeout', 60)
+
         for iteration in range(self.config['max_iterations']):
             if self._interrupted:
                 self._interrupted = False
                 yield "{\"type\": \"stopped\", \"reason\": \"用户中断\"}"
                 return
 
+            if consecutive_failures >= self.config.get('consecutive_failures_limit', 3):
+                result_text = f"[停止] 连续 {consecutive_failures} 次判断任务未完成，提前结束循环。"
+                for chunk in self._think_stream(result_text, self.soul):
+                    yield f"{{\"type\": \"content\", \"content\": {json.dumps(chunk)}, \"timestamp\": \"{time.strftime('%Y-%m-%dT%H:%M:%S')}\"}}"
+                yield f"{{\"type\": \"complete\", \"content\": {json.dumps(result_text)}, \"success\": false, \"error\": \"consecutive_failures_limit\", \"iterations\": {iteration + 1}, \"timestamp\": \"{time.strftime('%Y-%m-%dT%H:%M:%S')}\"}}"
+                return
+
+            iter_start_time = time.time()
+
             memories = self._retrieve_memories(user_task)
             failures = self._get_failures()
-            working_context = self.memory.get_working_context()
+            working_context = self.memory.get_working_context(limit=20)
 
             context = {
                 'memories': memories,
@@ -1202,6 +1525,10 @@ class Agent:
 ## 当前对话
 {context['working']}
 
+## 本次任务执行历史
+已完成操作：{completed_actions}
+操作结果：{[r[:80] for r in tool_results]}
+
 用户的任务是：{user_task}
 
 请返回JSON格式（只返回JSON，不要其他内容）：
@@ -1215,6 +1542,11 @@ class Agent:
             parsed = self._parse_json_response(thought)
             tool_to_use = parsed.get("tool", "无").strip()
             tool_instruction = parsed.get("instruction", "").strip()
+
+            if forced_tools:
+                tool_to_use = forced_tools[0]
+                tool_instruction = user_task
+                forced_tools = forced_tools[1:] if len(forced_tools) > 1 else None
 
             if tool_to_use == "无" or not tool_to_use:
                 final_response = ""
@@ -1234,10 +1566,46 @@ class Agent:
                 )
                 self.memory.increment_task_count(self.current_session['id'], success=True)
                 self.memory.extract_knowledge(self.current_session['id'])
+                self.memory.save_session_summary_to_markdown(
+                    task=user_task,
+                    completed_actions=[],
+                    tool_results=[final_response],
+                    reflection="闲聊任务"
+                )
                 yield f"{{\"type\": \"complete\", \"content\": {json.dumps(final_response)}, \"success\": true, \"iterations\": {iteration + 1}, \"timestamp\": \"{time.strftime('%Y-%m-%dT%H:%M:%S')}\"}}"
                 return
 
-            tool_result, is_dangerous, needs_confirm = self._execute_skill(tool_to_use, tool_instruction)
+            max_retries = self.config.get('max_retries', 1)
+            tool_success = False
+            last_error = None
+
+            for attempt in range(max_retries + 1):
+                try:
+                    tool_result, is_dangerous, needs_confirm = self._execute_skill(tool_to_use, tool_instruction)
+
+                    is_error_result = isinstance(tool_result, str) and (tool_result.startswith("[错误]") or tool_result.startswith("[失败]"))
+                    if is_error_result:
+                        last_error = tool_result
+                        if attempt < max_retries:
+                            yield f"{{\"type\": \"thinking\", \"content\": {json.dumps(f'工具执行失败，重试 ({attempt + 1}/{max_retries})...')}, \"timestamp\": \"{time.strftime('%Y-%m-%dT%H:%M:%S')}\"}}"
+                            continue
+                    tool_success = not is_error_result
+                    break
+                except Exception as e:
+                    last_error = str(e)
+                    if attempt < max_retries:
+                        yield f"{{\"type\": \"thinking\", \"content\": {json.dumps(f'工具异常: {e}，重试 ({attempt + 1}/{max_retries})...')}, \"timestamp\": \"{time.strftime('%Y-%m-%dT%H:%M:%S')}\"}}"
+                        continue
+                    tool_result = f"[错误] {e}"
+
+            if self._interrupted:
+                self._interrupted = False
+                yield "{\"type\": \"stopped\", \"reason\": \"用户中断\"}"
+                return
+
+            if not tool_success and last_error:
+                tool_result = last_error
+
             try:
                 instruction_params = json.loads(tool_instruction) if tool_instruction.startswith("{") else {"instruction": tool_instruction}
             except:
@@ -1362,7 +1730,66 @@ class Agent:
                 success=reflection['is_success']
             )
 
+            self.memory.add_working(
+                f"[步骤结果] {tool_to_use}: {tool_instruction[:50]}... → {tool_result[:100]}",
+                role='system'
+            )
+
             if reflection['is_success']:
+                completed_actions.append(f"{tool_to_use}: {tool_instruction[:30]}")
+                tool_results.append(str(tool_result)[:200] if tool_result else "")
+                consecutive_failures = 0
+
+                if tool_to_use == "file-write" and tool_result.startswith("[成功]"):
+                    parts = tool_instruction.split('|', 1)
+                    file_path = parts[0].strip()
+                    persona_field = None
+                    if "SOUL.md" in file_path.upper():
+                        persona_field = "soul"
+                        self.soul = self._read_file_content(file_path)
+                    elif "USER.md" in file_path.upper():
+                        persona_field = "user_profile"
+                        self.user_profile = self._read_file_content(file_path)
+                    elif "USER_EXPERIENCE.md" in file_path.upper():
+                        persona_field = "user_experience"
+                        self.user_experience = self._read_file_content(file_path)
+
+                    if persona_field:
+                        self._emit_persona_change(persona_field, getattr(self, persona_field))
+                        print(f"[Agent] 人格文件已更新并通知前端: {persona_field}")
+
+                if not reflection.get('task_complete', False):
+                    consecutive_failures += 1
+                    yield f"{{\"type\": \"thinking\", \"content\": {json.dumps(f'部分完成，继续执行下一步... (连续未完成: {consecutive_failures})')}, \"timestamp\": \"{time.strftime('%Y-%m-%dT%H:%M:%S')}\"}}"
+                    if self._interrupted:
+                        self._interrupted = False
+                        yield "{\"type\": \"stopped\", \"reason\": \"用户中断\"}"
+                        return
+                    if self._check_iteration_timeout(iter_start_time, iteration_timeout):
+                        result_text = f"[超时] 迭代超时（{iteration_timeout}秒），提前结束。"
+                        yield f"{{\"type\": \"content\", \"content\": {json.dumps(result_text)}, \"timestamp\": \"{time.strftime('%Y-%m-%dT%H:%M:%S')}\"}}"
+                        yield f"{{\"type\": \"complete\", \"content\": {json.dumps(result_text)}, \"success\": false, \"error\": \"iteration_timeout\", \"iterations\": {iteration + 1}, \"timestamp\": \"{time.strftime('%Y-%m-%dT%H:%M:%S')}\"}}"
+                        return
+                    continue
+
+                goal_reflection = self._reflect_on_goal(user_task, completed_actions, tool_results)
+                yield f"{{\"type\": \"thinking\", \"content\": {json.dumps(goal_reflection['reflection'])}, \"timestamp\": \"{time.strftime('%Y-%m-%dT%H:%M:%S')}\"}}"
+
+                if not goal_reflection['goal_achieved']:
+                    consecutive_failures += 1
+                    missing = goal_reflection.get('missing', [])
+                    yield f"{{\"type\": \"thinking\", \"content\": {json.dumps(f'第二层反思：还缺少 {missing[:3]}，继续执行... (连续未完成: {consecutive_failures})')}, \"timestamp\": \"{time.strftime('%Y-%m-%dT%H:%M:%S')}\"}}"
+                    if self._interrupted:
+                        self._interrupted = False
+                        yield "{\"type\": \"stopped\", \"reason\": \"用户中断\"}"
+                        return
+                    if self._check_iteration_timeout(iter_start_time, iteration_timeout):
+                        result_text = f"[超时] 迭代超时（{iteration_timeout}秒），提前结束。"
+                        yield f"{{\"type\": \"content\", \"content\": {json.dumps(result_text)}, \"timestamp\": \"{time.strftime('%Y-%m-%dT%H:%M:%S')}\"}}"
+                        yield f"{{\"type\": \"complete\", \"content\": {json.dumps(result_text)}, \"success\": false, \"error\": \"iteration_timeout\", \"iterations\": {iteration + 1}, \"timestamp\": \"{time.strftime('%Y-%m-%dT%H:%M:%S')}\"}}"
+                        return
+                    continue
+
                 final_response = ""
                 for chunk in self._generate_response_stream(
                     user_task, thought, tool_to_use, tool_result, reflection['reflection']

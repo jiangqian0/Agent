@@ -13,6 +13,8 @@ import json
 import time
 import uuid
 import asyncio
+import threading
+import queue
 import concurrent.futures
 from dataclasses import dataclass
 from typing import Generator, Optional, Dict, Any, List, Callable
@@ -96,8 +98,15 @@ class MultiAgentOrchestrator:
         if suggested:
             role_map = {
                 "explorer": "explorer",
+                "planner": "planner",
+                "architect": "architect",
                 "developer": "developer",
                 "reviewer": "reviewer",
+                "tester": "tester",
+                "security": "security",
+                "data-analyst": "data-analyst",
+                "devops": "devops",
+                "researcher": "researcher",
                 "documenter": "documenter",
                 "general": "general",
             }
@@ -117,19 +126,27 @@ class MultiAgentOrchestrator:
                     context={"shared_context": user_task},
                 ))
         else:
-            # 默认：按探索 + 开发 + 审查三阶段处理
-            tasks.append(TaskUnit(
-                agent_id="subagent-1",
-                role="explorer",
-                sub_task=f"探索并分析以下任务需求：{user_task}",
-                context=None,
-            ))
-            tasks.append(TaskUnit(
-                agent_id="subagent-2",
-                role="developer",
-                sub_task=f"根据分析结果实现代码：{user_task}",
-                context={"input_from_previous": "[等待 explorer 结果]"},
-            ))
+            # 默认：探索者 + 开发者 + 审查员 并行处理
+            tasks = [
+                TaskUnit(
+                    agent_id="subagent-1",
+                    role="explorer",
+                    sub_task=f"探索并分析以下任务需求：{user_task}",
+                    context={"shared_context": user_task},
+                ),
+                TaskUnit(
+                    agent_id="subagent-2",
+                    role="developer",
+                    sub_task=f"根据需求实现代码：{user_task}",
+                    context={"shared_context": user_task},
+                ),
+                TaskUnit(
+                    agent_id="subagent-3",
+                    role="reviewer",
+                    sub_task=f"审查以下代码实现的正确性和安全性：{user_task}",
+                    context={"shared_context": user_task},
+                ),
+            ]
 
         return tasks[:self.max_concurrent]
 
@@ -145,12 +162,20 @@ class MultiAgentOrchestrator:
             tasks = []
             for i, member in enumerate(team_members[:self.max_concurrent]):
                 role = member.get("agent_type", "general-purpose")
-                # 映射 agent_type 到内部 role key
                 role_key_map = {
-                    "planner": "architect",
+                    "planner": "planner",
+                    "architect": "architect",
                     "developer": "developer",
                     "reviewer": "reviewer",
+                    "tester": "tester",
+                    "security": "security",
+                    "data-analyst": "data-analyst",
+                    "devops": "devops",
+                    "researcher": "researcher",
+                    "documenter": "documenter",
+                    "explorer": "explorer",
                     "general-purpose": "general",
+                    "general": "general",
                 }
                 role = role_key_map.get(role, "general")
                 tasks.append(TaskUnit(
@@ -160,25 +185,37 @@ class MultiAgentOrchestrator:
                     context={"constraints": member.get("description", "")},
                 ))
         else:
-            # 默认团队：架构师 → 开发者 → 审查员
+            # 默认团队：规划师 → 架构师 → 开发者 → 测试工程师 → 安全专家
             tasks = [
+                TaskUnit(
+                    agent_id="team-planner",
+                    role="planner",
+                    sub_task=user_task,
+                    context={"constraints": "专注于任务拆解和规划"},
+                ),
                 TaskUnit(
                     agent_id="team-architect",
                     role="architect",
                     sub_task=user_task,
-                    context={"constraints": "专注于系统设计和架构规划"},
+                    context={"input_from_previous": "[等待 planner 任务规划]", "constraints": "专注于系统设计和架构规划"},
                 ),
                 TaskUnit(
                     agent_id="team-developer",
                     role="developer",
                     sub_task=user_task,
-                    context={"input_from_previous": "[等待 architect 设计文档]"},
+                    context={"input_from_previous": "[等待 architect 设计文档]", "constraints": "专注于代码实现"},
                 ),
                 TaskUnit(
-                    agent_id="team-reviewer",
-                    role="reviewer",
+                    agent_id="team-tester",
+                    role="tester",
                     sub_task=user_task,
-                    context={"input_from_previous": "[等待 developer 实现代码]"},
+                    context={"input_from_previous": "[等待 developer 实现代码]", "constraints": "专注于测试用例生成和验证"},
+                ),
+                TaskUnit(
+                    agent_id="team-security",
+                    role="security",
+                    sub_task=user_task,
+                    context={"input_from_previous": "[等待 developer 实现代码]", "constraints": "专注于安全审计"},
                 ),
             ]
 
@@ -196,13 +233,14 @@ class MultiAgentOrchestrator:
         else:
             return self._decompose_sub_agent_mode(user_task, mode_info)
 
-    # ── 单个 SubAgent 执行（在独立线程中运行）────────────────────────────
+    # ── 单个 SubAgent 执行（在独立线程中运行，使用 Queue 实时传递事件）───
 
     def _run_single_agent(
         self,
         task_unit: TaskUnit,
-    ) -> List[str]:
-        """在独立线程中运行单个 SubAgent，yield SSE 事件字符串列表"""
+        event_queue: queue.Queue,
+    ):
+        """在独立线程中运行单个 SubAgent，通过 Queue 实时传递 SSE 事件"""
         agent = SubAgent(
             agent_id=task_unit.agent_id,
             role=task_unit.role,
@@ -219,28 +257,41 @@ class MultiAgentOrchestrator:
             started_at=time.time(),
         )
 
-        events = []
-        for item in agent.run(task_unit.sub_task, task_unit.context):
-            if isinstance(item, SubAgentResult):
-                self._results[task_unit.agent_id] = item
-                self._states[task_unit.agent_id].status = "complete"
-                self._states[task_unit.agent_id].result = item
-                self._states[task_unit.agent_id].completed_at = time.time()
-                self._states[task_unit.agent_id].output = item.output
-            else:
-                events.append(item)
-                # 同步状态
-                try:
-                    data = json.loads(item)
-                    if data.get("type") == "agent_status":
-                        status_data = data.get("data", {})
-                        state = self._states.get(task_unit.agent_id)
-                        if state:
-                            state.status = status_data.get("status", state.status)
-                except (json.JSONDecodeError, TypeError):
-                    pass
-
-        return events
+        try:
+            for item in agent.run(task_unit.sub_task, task_unit.context):
+                if isinstance(item, SubAgentResult):
+                    self._results[task_unit.agent_id] = item
+                    self._states[task_unit.agent_id].status = "complete"
+                    self._states[task_unit.agent_id].result = item
+                    self._states[task_unit.agent_id].completed_at = time.time()
+                    self._states[task_unit.agent_id].output = item.output
+                else:
+                    event_queue.put(item)
+                    try:
+                        data = json.loads(item)
+                        if data.get("type") == "agent_status":
+                            status_data = data.get("data", {})
+                            state = self._states.get(task_unit.agent_id)
+                            if state:
+                                state.status = status_data.get("status", state.status)
+                    except (json.JSONDecodeError, TypeError):
+                        pass
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            error_event = json.dumps({
+                "type": "error",
+                "content": f"[Orchestrator] Agent {task_unit.agent_id} 执行异常: {e}",
+                "data": {
+                    "agentId": task_unit.agent_id,
+                    "status": "error",
+                    "error": str(e),
+                },
+                "timestamp": self._now(),
+            })
+            event_queue.put(error_event)
+        finally:
+            event_queue.put(None)  # 标记该 agent 完成
 
     # ── 核心并行执行入口 ─────────────────────────────────────────────────
 
@@ -248,63 +299,85 @@ class MultiAgentOrchestrator:
         self,
         user_task: str,
         mode_info: Dict[str, Any],
+        interrupt_check: Optional[callable] = None,
     ) -> Generator[str, None, None]:
         """
         主入口。并行执行所有 SubAgent，yield SSE 事件字符串。
         替代 run_stream 中的 ReAct 循环。
+        使用 Queue 实现真正的实时事件传递。
+        interrupt_check: 可选回调函数，每次迭代检查是否被中断
         """
         start_time = time.time()
 
         # 1. 任务分解
         tasks = self._decompose_task(user_task, mode_info)
 
-        # 2. 并行调度（使用线程池，asyncio 在 FastAPI 同步上下文中更复杂）
-        with concurrent.futures.ThreadPoolExecutor(
-            max_workers=min(len(tasks), self.max_concurrent)
-        ) as executor:
-            futures = {
-                executor.submit(self._run_single_agent, task): task
-                for task in tasks
-            }
+        # 2. 创建事件队列和线程
+        event_queues: List[queue.Queue] = [queue.Queue() for _ in tasks]
+        agent_outputs: Dict[str, str] = {}
+        agents_completed = 0
+        lock = threading.Lock()
 
-            # 收集所有事件（按完成顺序产出）
-            all_events: List[str] = []
-            agent_outputs: Dict[str, str] = {}
+        def create_agent_thread(task_unit: TaskUnit, event_queue: queue.Queue):
+            def thread_target():
+                self._run_single_agent(task_unit, event_queue)
+                nonlocal agents_completed
+                with lock:
+                    agents_completed += 1
+            return thread_target
 
-            # 等待所有任务完成
-            for future in concurrent.futures.as_completed(futures):
-                task = futures[future]
+        # 3. 启动所有 agent 线程
+        threads = []
+        for i, task in enumerate(tasks):
+            t = threading.Thread(target=create_agent_thread(task, event_queues[i]))
+            t.start()
+            threads.append(t)
+
+        # 4. 实时收集并 yield 事件（轮询所有队列）
+        pending_queues = list(event_queues)
+        while pending_queues:
+            is_interrupted = self._interrupted
+            if interrupt_check and interrupt_check():
+                is_interrupted = True
+            if is_interrupted:
+                break
+            for q in pending_queues:
+                if self._interrupted or (interrupt_check and interrupt_check()):
+                    break
                 try:
-                    events = future.result()
-                    all_events.extend(events)
-                    if task.agent_id in self._results:
-                        agent_outputs[task.agent_id] = (
-                            self._results[task.agent_id].output
-                        )
-                except Exception as e:
-                    import traceback
-                    traceback.print_exc()
-                    error_event = json.dumps({
-                        "type": "error",
-                        "content": f"[Orchestrator] Agent {task.agent_id} 执行异常: {e}",
-                        "data": {
-                            "agentId": task.agent_id,
-                            "status": "error",
-                            "error": str(e),
-                        },
-                        "timestamp": self._now(),
-                    })
-                    all_events.append(error_event)
+                    item = q.get(timeout=0.01)
+                    if item is None:
+                        pending_queues.remove(q)
+                    else:
+                        yield item
+                except queue.Empty:
+                    pass
 
-        # 3. TEAM 模式：在相邻 Agent 之间插入 agent_transfer 事件
-        if mode_info.get("mode") == "team" and len(tasks) > 1:
-            all_events = self._inject_transfer_events(all_events, tasks, agent_outputs)
+        # 5. 如果被中断，立即终止所有线程
+        if self._interrupted:
+            for agent in self._agents.values():
+                agent.interrupt()
+            for t in threads:
+                t.join(timeout=1.0)
+            yield json.dumps({
+                "type": "collab_interrupted",
+                "content": "协作已被用户中断",
+                "timestamp": self._now(),
+            }) + "\n"
+            return
 
-        # 4. 产出所有收集到的事件
-        for event in all_events:
-            yield event
+        # 6. 等待所有线程正常结束
+        for t in threads:
+            t.join()
 
-        # 5. 聚合结果并产出 collab_complete
+        # 7. 收集所有 agent 输出
+        for task in tasks:
+            if task.agent_id in self._results:
+                agent_outputs[task.agent_id] = self._results[task.agent_id].output
+
+        # 7. TEAM 模式：在相邻 Agent 之间插入 agent_transfer 事件（暂不处理，需要收集所有事件）
+
+        # 8. 聚合结果并产出 collab_complete
         aggregated = self._aggregate_results(agent_outputs, start_time)
         yield json.dumps({
             "type": "collab_complete",

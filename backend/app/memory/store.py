@@ -147,6 +147,80 @@ class MemoryStore:
                 ON reflections(success, created_at DESC)
             ''')
 
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS session_tool_logs (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT,
+                    tool TEXT,
+                    instruction TEXT,
+                    result TEXT,
+                    success INTEGER,
+                    duration_ms INTEGER,
+                    created_at INTEGER,
+                    FOREIGN KEY (session_id) REFERENCES sessions(id)
+                )
+            ''')
+
+            cursor.execute('''
+                CREATE INDEX IF NOT EXISTS idx_tool_logs_session
+                ON session_tool_logs(session_id, created_at DESC)
+            ''')
+
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS session_file_changes (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT,
+                    path TEXT,
+                    action TEXT,
+                    old_content TEXT,
+                    new_content TEXT,
+                    created_at INTEGER,
+                    FOREIGN KEY (session_id) REFERENCES sessions(id)
+                )
+            ''')
+
+            cursor.execute('''
+                CREATE INDEX IF NOT EXISTS idx_file_changes_session
+                ON session_file_changes(session_id, created_at DESC)
+            ''')
+
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS session_collab_events (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT,
+                    event_type TEXT,
+                    content TEXT,
+                    data TEXT,
+                    created_at INTEGER,
+                    FOREIGN KEY (session_id) REFERENCES sessions(id)
+                )
+            ''')
+
+            cursor.execute('''
+                CREATE INDEX IF NOT EXISTS idx_collab_events_session
+                ON session_collab_events(session_id, created_at DESC)
+            ''')
+
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS session_hook_events (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT,
+                    event_type TEXT,
+                    level TEXT,
+                    hook TEXT,
+                    message TEXT,
+                    skill TEXT,
+                    data TEXT,
+                    created_at INTEGER,
+                    FOREIGN KEY (session_id) REFERENCES sessions(id)
+                )
+            ''')
+
+            cursor.execute('''
+                CREATE INDEX IF NOT EXISTS idx_hook_events_session
+                ON session_hook_events(session_id, created_at DESC)
+            ''')
+
     def save_memory(self, memory: Dict[str, Any]) -> str:
         """保存记忆"""
         memory_id = memory.get('id') or str(uuid.uuid4())
@@ -397,5 +471,197 @@ class MemoryStore:
                 WHERE session_id = ?
                 ORDER BY created_at ASC
             ''', (session_id,))
+            rows = cursor.fetchall()
+            return [dict(row) for row in rows]
+
+    def save_session_tool_log(
+        self,
+        session_id: str,
+        tool: str,
+        instruction: str,
+        result: str,
+        success: bool = True,
+        duration_ms: int = None
+    ) -> str:
+        """保存会话的工具日志"""
+        log_id = str(uuid.uuid4())
+        now = int(time.time() * 1000)
+
+        with self._get_conn() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                INSERT INTO session_tool_logs (
+                    id, session_id, tool, instruction, result,
+                    success, duration_ms, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                log_id,
+                session_id,
+                tool,
+                instruction[:500] if instruction else '',
+                result[:1000] if result else '',
+                1 if success else 0,
+                duration_ms,
+                now
+            ))
+        return log_id
+
+    def get_session_tool_logs(self, session_id: str, limit: int = 50) -> List[Dict[str, Any]]:
+        """获取会话的工具日志"""
+        with self._get_conn() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT * FROM session_tool_logs
+                WHERE session_id = ?
+                ORDER BY created_at DESC
+                LIMIT ?
+            ''', (session_id, limit))
+            rows = cursor.fetchall()
+            return [dict(row) for row in rows]
+
+    def save_session_collab_event(
+        self,
+        session_id: str,
+        event_type: str,
+        content: str = "",
+        data: Dict[str, Any] = None
+    ) -> str:
+        """保存会话的协作事件"""
+        event_id = str(uuid.uuid4())
+        now = int(time.time() * 1000)
+
+        with self._get_conn() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                INSERT INTO session_collab_events (
+                    id, session_id, event_type, content, data, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+            ''', (
+                event_id,
+                session_id,
+                event_type,
+                content,
+                json.dumps(data, ensure_ascii=False) if data else None,
+                now
+            ))
+        return event_id
+
+    def get_session_collab_events(self, session_id: str, limit: int = 100) -> List[Dict[str, Any]]:
+        """获取会话的协作事件"""
+        with self._get_conn() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT * FROM session_collab_events
+                WHERE session_id = ?
+                ORDER BY created_at ASC
+                LIMIT ?
+            ''', (session_id, limit))
+            rows = cursor.fetchall()
+            result = []
+            for row in rows:
+                d = dict(row)
+                if d.get('data'):
+                    try:
+                        d['data'] = json.loads(d['data'])
+                    except:
+                        pass
+                result.append(d)
+            return result
+
+    def save_session_hook_event(
+        self,
+        session_id: str,
+        event_type: str,
+        level: str,
+        hook: str,
+        message: str,
+        skill: str,
+        data: Dict[str, Any] = None
+    ) -> str:
+        """保存会话的 Hook 事件"""
+        event_id = str(uuid.uuid4())
+        now = int(time.time() * 1000)
+
+        with self._get_conn() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                INSERT INTO session_hook_events (
+                    id, session_id, event_type, level, hook, message, skill, data, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                event_id,
+                session_id,
+                event_type,
+                level,
+                hook,
+                message,
+                skill,
+                json.dumps(data, ensure_ascii=False) if data else None,
+                now
+            ))
+        return event_id
+
+    def get_session_hook_events(self, session_id: str, limit: int = 100) -> List[Dict[str, Any]]:
+        """获取会话的 Hook 事件"""
+        with self._get_conn() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT * FROM session_hook_events
+                WHERE session_id = ?
+                ORDER BY created_at ASC
+                LIMIT ?
+            ''', (session_id, limit))
+            rows = cursor.fetchall()
+            result = []
+            for row in rows:
+                d = dict(row)
+                if d.get('data'):
+                    try:
+                        d['data'] = json.loads(d['data'])
+                    except:
+                        pass
+                result.append(d)
+            return result
+
+    def save_session_file_change(
+        self,
+        session_id: str,
+        path: str,
+        action: str,
+        old_content: str = None,
+        new_content: str = None
+    ) -> str:
+        """保存会话的文件变更"""
+        change_id = str(uuid.uuid4())
+        now = int(time.time() * 1000)
+
+        with self._get_conn() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                INSERT INTO session_file_changes (
+                    id, session_id, path, action, old_content,
+                    new_content, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                change_id,
+                session_id,
+                path,
+                action,
+                old_content,
+                new_content,
+                now
+            ))
+        return change_id
+
+    def get_session_file_changes(self, session_id: str, limit: int = 50) -> List[Dict[str, Any]]:
+        """获取会话的文件变更"""
+        with self._get_conn() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT * FROM session_file_changes
+                WHERE session_id = ?
+                ORDER BY created_at DESC
+                LIMIT ?
+            ''', (session_id, limit))
             rows = cursor.fetchall()
             return [dict(row) for row in rows]

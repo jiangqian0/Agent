@@ -192,9 +192,24 @@ Agent/
 
 ### 1. 多智能体协作系统
 - **AgentLoop** — 意图识别 → 任务执行 → 自省 → 修订 → 响应，无 DAG 依赖
-- **CoderAgent** — 专用代码编写 Agent，加载 `coding.md` Skill
-- **ReviewerAgent** — 专用代码审查 Agent，加载 `code_review.md` Skill
-- **MemoryAgent** — 长期记忆读写，通过 pgvector 语义搜索
+- **MultiAgentOrchestrator** — 支持 SUB_AGENT 并行模式和 TEAM 流水线模式
+- **SubAgent 角色系统** — 12 种专业角色：
+
+| 角色 | 名称 | 职责 |
+|------|------|------|
+| architect | 架构师 | 系统设计和架构规划 |
+| developer | 开发者 | 代码实现 |
+| reviewer | 审查员 | 代码审查和质量把控 |
+| explorer | 探索者 | 代码库结构和逻辑分析 |
+| documenter | 文档工程师 | 技术文档编写 |
+| planner | 规划师 | 任务拆解和进度规划 |
+| tester | 测试工程师 | 测试用例生成和验证 |
+| security | 安全专家 | 安全审计和漏洞检测 |
+| data-analyst | 数据分析师 | 数据处理和可视化 |
+| devops | DevOps工程师 | CI/CD 和部署自动化 |
+| researcher | 研究员 | 信息检索和文献整理 |
+| general | 通用助手 | 通用任务处理 |
+
 - **上下文隔离** — 每个子 Agent 独立状态，互不干扰
 
 ### 2. 自省层（Reflection Pattern）
@@ -245,6 +260,21 @@ Agent/
 - **Skills** — Markdown 文件，Agent 动态加载指导行为
 - **MCP Tools** — 标准化工具接口：文件系统、Web 搜索、数据库查询
 - **可扩展**: 新增 Skill 只需在 `skills/` 目录添加 .md 文件
+
+**内置 Skill 列表（25+）：**
+
+| 类别 | Skill | 描述 |
+|------|-------|------|
+| 代码生成 | `test-generator` | 自动生成单元测试、集成测试、E2E测试 |
+| 代码生成 | `file-write` | 文件写入和创建 |
+| 代码质量 | `security-scanner` | 代码安全扫描和漏洞检测 |
+| 版本控制 | `git-operations` | Git 分支管理、提交、合并操作 |
+| 文档 | `docx` / `pdf` / `pptx` / `xlsx` | Office 文档处理 |
+| 前端 | `frontend-design` / `canvas-design` | UI 设计和可视化 |
+| 搜索 | `search` / `documentation-lookup` | Web 搜索和文档查询 |
+| API | `claude-api` / `mcp-builder` | API 集成和 MCP 开发 |
+| 部署 | `deployment-patterns` / `webapp-testing` | 部署和测试模式 |
+| 创意 | `algorithmic-art` / `slack-gif-creator` / `theme-factory` | 艺术和主题生成 |
 
 ### 7. 管理后台
 - **用户管理**: 增删改查，角色分配
@@ -415,7 +445,21 @@ while (true) {
 | `backend/app/core/mode_selector.py` | 模式选择引擎，基于任务特征分析 |
 | `backend/app/core/mode_decision.py` | 模式决策确认处理器 |
 | `backend/app/core/agent.py` | Agent 集成模式选择逻辑 |
+| `backend/app/core/multi_agent_orchestrator.py` | 多 Agent 编排器，支持并行和流水线模式 |
 | `frontend/components/chat/chat-panel.tsx` | 前端确认对话框组件 |
+
+### 默认团队配置
+
+**TEAM 模式默认流水线：**
+```
+planner → architect → developer → tester → security
+```
+规划师 → 架构师 → 开发者 → 测试工程师 → 安全专家
+
+**SUB_AGENT 默认并行：**
+```
+explorer + developer + reviewer（并行处理各自子任务）
+```
 
 ### API 接口
 

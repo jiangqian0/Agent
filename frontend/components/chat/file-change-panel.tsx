@@ -38,7 +38,7 @@ export function FileChangePanel({ changes }: FileChangePanelProps) {
   return (
     <div className="flex flex-col h-full">
       <div className="px-3 py-2 border-b flex items-center gap-2">
-        <Badge variant="yellow" className="text-xs">文件</Badge>
+        <Badge variant="yellow" className="text-sm">文件</Badge>
         <span className="text-sm text-muted-foreground">{changes.length} 项变更</span>
       </div>
       <ScrollArea className="flex-1">
@@ -53,7 +53,7 @@ export function FileChangePanel({ changes }: FileChangePanelProps) {
               return (
                 <div
                   key={change.id}
-                  className="flex items-center gap-2 rounded-md border bg-card p-2 text-xs hover:bg-accent/50 cursor-pointer"
+                  className="flex items-center gap-2 rounded-md border bg-card p-2 text-sm hover:bg-accent/50 cursor-pointer"
                   onClick={() => setSelectedChange(change)}
                 >
                   {getChangeIcon(change.changeType)}
@@ -61,11 +61,11 @@ export function FileChangePanel({ changes }: FileChangePanelProps) {
                     <div className="truncate font-mono">{change.filePath.split("/").pop()}</div>
                     <div className="text-muted-foreground truncate">{change.filePath}</div>
                   </div>
-                  <Badge variant={badge.variant} className="shrink-0 text-xs">{badge.label}</Badge>
+                  <Badge variant={badge.variant} className="shrink-0 text-sm">{badge.label}</Badge>
                   <Button
                     variant="ghost"
                     size="sm"
-                    className="h-6 text-xs shrink-0"
+                    className="h-6 text-sm shrink-0"
                     onClick={(e) => { e.stopPropagation(); setSelectedChange(change) }}
                   >
                     差异

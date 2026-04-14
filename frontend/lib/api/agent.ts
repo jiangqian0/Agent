@@ -81,9 +81,9 @@ export const agentApi = {
       message: request.message,
       model: request.model ?? undefined,
       agent_slug: request.agentSlug ?? undefined,
-      // 前端手动配置的 API Key 和 Base URL（如果有）
       api_key: request.apiKey ?? undefined,
       base_url: request.baseUrl ?? undefined,
+      forced_tools: request.forcedTools ?? undefined,
     }
     yield* streamSSE("/chat/stream", body, onEvent, onError)
   },
@@ -102,6 +102,12 @@ export const agentApi = {
     ),
   getFileChanges: (sessionId: string) =>
     apiFetch<{ changes: FileChange[] }>(`/sessions/${sessionId}/file-changes`),
+
+  getCollabEvents: (sessionId: string) =>
+    apiFetch<{ events: unknown[]; total: number }>(`/sessions/${sessionId}/collab-events`),
+
+  getHookEvents: (sessionId: string) =>
+    apiFetch<{ events: unknown[]; total: number }>(`/sessions/${sessionId}/hook-events`),
 
   getPersona: (params?: string) =>
     apiFetch<{

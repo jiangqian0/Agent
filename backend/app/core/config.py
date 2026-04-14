@@ -63,7 +63,7 @@ class Settings(BaseSettings):
     VECTOR_SEARCH_TOP_K: int = 5
 
     # LLM Provider
-    LLM_PROVIDER: Literal["openai", "anthropic", "azure", "ollama", "deepseek"] = "deepseek"
+    LLM_PROVIDER: Literal["openai", "anthropic", "azure", "ollama", "deepseek", "custom"] = "deepseek"
     OPENAI_API_KEY: str = Field(default="", validation_alias="OPENAI_API_KEY")
     OPENAI_MODEL: str = Field(default="gpt-4o", validation_alias="OPENAI_MODEL")
     OPENAI_BASE_URL: str = Field(default="https://api.openai.com/v1", validation_alias="OPENAI_BASE_URL")
@@ -77,6 +77,11 @@ class Settings(BaseSettings):
     DEEPSEEK_MODEL: str = Field(default="deepseek-chat", validation_alias="DEEPSEEK_MODEL")
     DEEPSEEK_BASE_URL: str = Field(default="https://api.deepseek.com/v1", validation_alias="DEEPSEEK_BASE_URL")
     DEEPSEEK_EMBEDDING_MODEL: str = Field(default="deepseek-embed", validation_alias="DEEPSEEK_EMBEDDING_MODEL")
+
+    # Generic LLM Config (for custom providers like Qwen, etc.)
+    LLM_API_KEY: str = Field(default="", validation_alias="LLM_API_KEY")
+    LLM_BASE_URL: str = Field(default="", validation_alias="LLM_BASE_URL")
+    LLM_MODEL: str = Field(default="", validation_alias="LLM_MODEL")
 
     # Streaming
     SSE_HEARTBEAT_INTERVAL: int = 30  # seconds
@@ -94,10 +99,14 @@ class Settings(BaseSettings):
     # MCP Config
     MCP_SERVER_URL: str = ""
 
+    # Memory Files Directory
+    MEMORY_FILES_DIR: Path = Field(default=Path("./memory_files"))
+
     class Config:
         env_file = ".env"
         env_file_encoding = "utf-8"
         case_sensitive = True
+        extra = "ignore"
 
     @property
     def sync_database_url(self) -> str:
@@ -161,6 +170,13 @@ class Settings(BaseSettings):
                 api_key="ollama",
                 base_url=self.OLLAMA_BASE_URL,
                 model="llama3",
+            )
+        elif self.LLM_PROVIDER == "custom":
+            return LLMConfig(
+                provider="custom",
+                api_key=self.LLM_API_KEY,
+                base_url=self.LLM_BASE_URL or "https://api.deepseek.com/v1",
+                model=self.LLM_MODEL or "deepseek-chat",
             )
         # Fallback to deepseek
         return LLMConfig(

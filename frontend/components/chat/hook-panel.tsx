@@ -105,41 +105,39 @@ function HookAlertCard({ log }: { log: HookLog }) {
   return (
     <div className={cn("rounded-lg border p-3 space-y-2 transition-all", style.bg, isActive && "border-current/30")}>
       <div className="flex items-center gap-2">
-        <Badge variant="outline" className={cn("text-xs", style.text)}>
-          {style.label}
-        </Badge>
-        <Badge variant="outline" className="text-xs">{log.hook}</Badge>
-        <Badge variant="outline" className="text-xs ml-auto">{log.skill}</Badge>
+        <Badge variant={LEVEL_STYLES[log.level] ? LEVEL_STYLES[log.level].text as "default" : "outline"} className="text-sm">{style.label}</Badge>
+        <Badge variant="outline" className="text-sm">{log.hook}</Badge>
+        <Badge variant="outline" className="text-sm ml-auto">{log.skill}</Badge>
       </div>
       <div className={cn("text-sm", style.text)}>{log.message}</div>
 
       {log.piiSummary && log.piiSummary.length > 0 && (
         <div className="flex flex-wrap gap-1">
           {log.piiSummary.map((item, i) => (
-            <Badge key={i} variant="warning" className="text-xs">
+            <Badge key={i} variant="warning" className="text-sm">
               {item.type} ×{item.count}
             </Badge>
           ))}
-          <Badge variant="orange" className="text-xs">需脱敏审计</Badge>
+          <Badge variant="orange" className="text-sm">需脱敏审计</Badge>
         </div>
       )}
 
       {log.complianceKeywords && log.complianceKeywords.length > 0 && (
         <div className="flex flex-wrap gap-1">
           {log.complianceKeywords.map((kw, i) => (
-            <Badge key={i} variant="purple" className="text-xs">{kw}</Badge>
+            <Badge key={i} variant="purple" className="text-sm">{kw}</Badge>
           ))}
-          <Badge variant="destructive" className="text-xs">强监管</Badge>
+          <Badge variant="destructive" className="text-sm">强监管</Badge>
         </div>
       )}
 
       {log.instructionPreview && (
-        <div className="text-xs bg-muted rounded p-2 font-mono truncate">
+        <div className="text-sm bg-muted rounded p-2 font-mono truncate">
           {log.instructionPreview}
         </div>
       )}
 
-      <div className="flex items-center gap-2 text-xs text-muted-foreground">
+      <div className="flex items-center gap-2 text-sm text-muted-foreground">
         <span>{format(new Date(log.timestamp), "HH:mm:ss")}</span>
         <button onClick={() => setExpanded(!expanded)} className="ml-auto text-primary hover:underline">
           {expanded ? "收起" : "详情"}
@@ -157,9 +155,9 @@ function HookLogCard({ log }: { log: HookLog }) {
           "h-2 w-2 rounded-full shrink-0",
           log.success === false ? "bg-red-500" : "bg-green-500"
         )} />
-        <Badge variant="outline" className="text-xs">{log.hook}</Badge>
-        <Badge variant="outline" className="text-xs ml-auto">{log.skill}</Badge>
-        {log.warning && <Badge variant="orange" className="text-xs">含告警</Badge>}
+        <Badge variant="outline" className="text-sm">{log.hook}</Badge>
+        <Badge variant="outline" className="text-sm ml-auto">{log.skill}</Badge>
+        {log.warning && <Badge variant="orange" className="text-sm">含告警</Badge>}
       </div>
       <div className="text-sm">{log.message}</div>
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -194,7 +192,7 @@ export function HookPanel({ events, currentEvent }: HookPanelProps) {
   return (
     <div className="flex flex-col h-full">
       <div className="px-3 py-2 border-b flex items-center gap-2">
-        <Badge variant={hasCritical ? "destructive" : hasWarning ? "warning" : "info"} className="text-xs">
+        <Badge variant={hasCritical ? "destructive" : hasWarning ? "warning" : "info"} className="text-sm">
           Hook
         </Badge>
         <span className="text-sm text-muted-foreground">
@@ -207,7 +205,7 @@ export function HookPanel({ events, currentEvent }: HookPanelProps) {
       </div>
 
       <div className="px-3 pt-2">
-        <div className="grid grid-cols-2 gap-1 text-xs">
+        <div className="grid grid-cols-2 gap-1 text-sm">
           <button
             onClick={() => setActiveTab("alerts")}
             className={cn(

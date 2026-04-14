@@ -5,7 +5,8 @@ import type { User } from "@/lib/types"
 interface AuthState {
   user: User | null
   isAuthenticated: boolean
-  setUser: (user: User) => void
+  token: string | null
+  setUser: (user: User, token?: string) => void
   clearUser: () => void
 }
 
@@ -14,8 +15,17 @@ export const useAuthStore = create<AuthState>()(
     (set) => ({
       user: null,
       isAuthenticated: false,
-      setUser: (user) => set({ user, isAuthenticated: true }),
-      clearUser: () => set({ user: null, isAuthenticated: false }),
+      token: null,
+      setUser: (user, token) => {
+        if (token) {
+          localStorage.setItem("access_token", token)
+        }
+        set({ user, isAuthenticated: true, token: token || localStorage.getItem("access_token") })
+      },
+      clearUser: () => {
+        localStorage.removeItem("access_token")
+        set({ user: null, isAuthenticated: false, token: null })
+      },
     }),
     {
       name: "auth-storage",

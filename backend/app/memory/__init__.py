@@ -1,3 +1,4 @@
+import asyncio
 import time
 import uuid
 from typing import List, Dict, Any, Optional, Callable
@@ -8,9 +9,12 @@ from app.memory.config import MemoryConfig
 
 
 class WorkingMemory:
+    CONTEXT_THRESHOLD = 3000
+
     def __init__(self, limit: Optional[int] = None):
         self._memory: List[Dict[str, Any]] = []
         self.limit = limit
+        self._last_summary: str = ""
 
     def add(self, content: str, role: str = 'user') -> None:
         self._memory.append({
@@ -19,24 +23,73 @@ class WorkingMemory:
             'timestamp': int(time.time() * 1000)
         })
 
-    def get_context(self, limit: int = 10) -> str:
+    def get_context(self, limit: int = 10, max_length: int = 4000) -> str:
+        self._maybe_compress()
+
+        if self._last_summary:
+            context = f"[对话摘要]\n{self._last_summary}\n\n[最近消息]\n"
+        else:
+            context = "[当前对话]\n"
+
         recent = self._memory[-limit:] if len(self._memory) > limit else self._memory
         if not recent:
-            return ""
+            return context + "(暂无)"
 
-        context = "[当前对话]\n"
         for entry in recent:
             role = "用户" if entry.get('role') == 'user' else "助手"
             content = entry['content']
-            context += f"{role}：{content[:100]}"
-            if len(content) > 100:
-                context += "...\n"
+            if entry.get('role') == 'system':
+                truncated = content[:200] if len(content) > 200 else content
             else:
-                context += "\n"
+                truncated = content[:150] if len(content) > 150 else content
+            if len(context) + len(truncated) > max_length:
+                context += f"{role}：{truncated[:max_length-len(context)-20]}...\n"
+                break
+            context += f"{role}：{truncated}\n"
         return context
+
+    def get_execution_summary(self, limit: int = 5) -> str:
+        """获取执行历史摘要（AgentScope 风格），提取关键工具调用和结果"""
+        recent = self._memory[-limit:] if len(self._memory) > limit else self._memory
+        summary_parts = []
+
+        for entry in recent:
+            role = entry.get('role', '')
+            content = entry.get('content', '')
+
+            if entry.get('role') == 'system':
+                if '[步骤结果]' in content:
+                    summary_parts.append(content[:100])
+                elif '[文件变更]' in content:
+                    summary_parts.append(content[:80])
+            elif entry.get('role') == 'assistant' and content:
+                summary_parts.append(f"助手：{content[:80]}")
+
+        return "\n".join(summary_parts[-8:]) if summary_parts else "无执行记录"
+
+    def _maybe_compress(self) -> None:
+        total_len = sum(len(entry['content']) for entry in self._memory)
+        if total_len > self.CONTEXT_THRESHOLD:
+            self._compress()
+
+    def _compress(self) -> None:
+        if len(self._memory) <= 4:
+            return
+
+        recent = self._memory[-4:]
+        summary_parts = []
+
+        for entry in self._memory[:-4]:
+            role = "用户" if entry.get('role') == 'user' else "助手"
+            content = entry['content']
+            summary_parts.append(f"{role}：{content[:150]}")
+
+        self._last_summary = "\n".join(summary_parts[-8:])
+        self._memory = recent
 
     def clear(self) -> None:
         self._memory = []
+        self._last_summary = ""
 
     def get_all(self) -> List[Dict[str, Any]]:
         return self._memory.copy()
@@ -235,15 +288,76 @@ class RetrievalService:
     def __init__(self, store, event_bus: EventBus):
         self.store = store
         self.event_bus = event_bus
+        self._embedding_cache: Dict[str, List[float]] = {}
+        self._llm_client = None
+
+    def _get_llm_client(self):
+        if self._llm_client is None:
+            try:
+                from app.llm.client import get_llm_client
+                self._llm_client = get_llm_client()
+            except Exception:
+                pass
+        return self._llm_client
+
+    def _get_embedding(self, text: str) -> Optional[List[float]]:
+        if text in self._embedding_cache:
+            return self._embedding_cache[text]
+        client = self._get_llm_client()
+        if not client:
+            return None
+        embedding = client.get_embedding(text)
+        if embedding:
+            self._embedding_cache[text] = embedding
+        return embedding
+
+    def _cosine_similarity(self, a: List[float], b: List[float]) -> float:
+        dot = sum(x * y for x, y in zip(a, b))
+        norm_a = sum(x * x for x in a) ** 0.5
+        norm_b = sum(x * x for x in b) ** 0.5
+        return dot / (norm_a * norm_b) if norm_a and norm_b else 0.0
+
+    def _simple_tokenize(self, text: str) -> List[str]:
+        import re
+        return re.findall(r'\w+', text.lower())
+
+    def _keyword_score(self, query: str, content: str) -> float:
+        query_words = set(self._simple_tokenize(query))
+        content_words = set(self._simple_tokenize(content))
+        if not query_words:
+            return 0.0
+        intersection = query_words & content_words
+        return len(intersection) / len(query_words)
 
     def search(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
-        memories = self.store.search_memories(query=query, limit=limit)
+        memories = self.store.search_memories(query=query, limit=limit * 2)
 
-        for memory in memories:
+        if not memories:
+            return []
+
+        query_embedding = self._get_embedding(query)
+
+        if query_embedding:
+            for memory in memories:
+                content = memory.get('content', '')
+                emb = self._get_embedding(content)
+                if emb:
+                    memory['_vector_score'] = self._cosine_similarity(query_embedding, emb)
+                else:
+                    memory['_vector_score'] = 0.0
+
+            memories.sort(key=lambda m: m.get('_vector_score', 0), reverse=True)
+        else:
+            for memory in memories:
+                memory['_vector_score'] = self._keyword_score(query, memory.get('content', ''))
+
+        results = memories[:limit]
+        for memory in results:
             self.store.increment_usage(memory['id'])
             self.event_bus.emit(MemoryEventType.MEMORY_RETRIEVED, {'memory_id': memory['id']})
+            memory.pop('_vector_score', None)
 
-        return memories
+        return results
 
     def save(self, memory: Dict[str, Any]) -> str:
         memory_id = self.store.save_memory(memory)
@@ -369,7 +483,93 @@ class MemoryManager:
         return self._services['session'].end(session_id, summary)
 
     def retrieve(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
-        return self._services['retrieval'].search(query, limit)
+        results = self._services['retrieval'].search(query, limit)
+        return results
+
+    def retrieve_hybrid(self, query: str, limit: int = 5) -> Dict[str, Any]:
+        markdown_results = self._get_markdown_results(query, limit)
+        vector_results = self._get_vector_results(query, limit)
+        sqlite_results = self._services['retrieval'].search(query, limit)
+
+        return {
+            'markdown': markdown_results,
+            'vector': vector_results,
+            'sqlite': sqlite_results,
+            'combined': self._merge_results(markdown_results, vector_results, sqlite_results, limit)
+        }
+
+    def _get_markdown_results(self, query: str, limit: int) -> List[Dict[str, Any]]:
+        try:
+            from app.memory.markdown_memory import get_markdown_memory_service
+            md_service = get_markdown_memory_service()
+            return md_service.search_notes(query)[:limit]
+        except Exception as e:
+            print(f"[MemoryManager] Markdown search failed: {e}")
+            return []
+
+    def _get_vector_results(self, query: str, limit: int) -> List[Dict[str, Any]]:
+        try:
+            from app.memory.vector_retrieval import get_vector_service
+            vector_service = get_vector_service()
+            loop = asyncio.get_event_loop()
+            results = loop.run_until_complete(
+                vector_service.search_memories(query, limit=limit)
+            )
+            return results
+        except Exception as e:
+            print(f"[MemoryManager] Vector search failed: {e}")
+            return []
+
+    def _merge_results(self, markdown: List, vector: List, sqlite: List, limit: int) -> List[Dict[str, Any]]:
+        seen = set()
+        merged = []
+
+        for item in markdown:
+            key = item.get('content', '')[:50]
+            if key not in seen:
+                seen.add(key)
+                item['source'] = 'markdown'
+                merged.append(item)
+
+        for item in vector:
+            key = item.get('content', '')[:50]
+            if key not in seen:
+                seen.add(key)
+                item['source'] = 'vector'
+                merged.append(item)
+
+        for item in sqlite:
+            key = item.get('content', '')[:50]
+            if key not in seen:
+                seen.add(key)
+                item['source'] = 'sqlite'
+                merged.append(item)
+
+        return merged[:limit]
+
+    def save_session_summary_to_markdown(
+        self,
+        task: str,
+        completed_actions: List[str],
+        tool_results: List[str],
+        reflection: str
+    ) -> bool:
+        try:
+            from app.memory.markdown_memory import get_markdown_memory_service
+            md_service = get_markdown_memory_service()
+            return md_service.save_session_summary(task, completed_actions, tool_results, reflection)
+        except Exception as e:
+            print(f"[MemoryManager] Save to markdown failed: {e}")
+            return False
+
+    def get_project_context_from_markdown(self) -> str:
+        try:
+            from app.memory.markdown_memory import get_markdown_memory_service
+            md_service = get_markdown_memory_service()
+            return md_service.get_project_context()
+        except Exception as e:
+            print(f"[MemoryManager] Get project context failed: {e}")
+            return ""
 
     def save_reflection(
         self,
@@ -550,3 +750,96 @@ class MemoryManager:
         for msg in messages:
             self.add_working(msg.get('content', ''), msg.get('role', 'user'))
         return True
+
+    def save_session_tool_log(
+        self,
+        session_id: str,
+        tool: str,
+        instruction: str,
+        result: str,
+        success: bool = True,
+        duration_ms: int = None
+    ) -> str:
+        """保存会话的工具日志到数据库"""
+        return self._store.save_session_tool_log(
+            session_id, tool, instruction, result, success, duration_ms
+        )
+
+    def get_session_tool_logs(self, session_id: str, limit: int = 50) -> List[Dict[str, Any]]:
+        """获取会话的工具日志"""
+        raw_logs = self._store.get_session_tool_logs(session_id, limit)
+        return [
+            {
+                'id': log['id'],
+                'tool': log['tool'],
+                'instruction': log['instruction'],
+                'result': log['result'],
+                'success': bool(log['success']),
+                'duration_ms': log['duration_ms'],
+                'timestamp': log['created_at'],
+            }
+            for log in raw_logs
+        ]
+
+    def save_session_file_change(
+        self,
+        session_id: str,
+        path: str,
+        action: str,
+        old_content: str = None,
+        new_content: str = None
+    ) -> str:
+        """保存会话的文件变更到数据库"""
+        return self._store.save_session_file_change(
+            session_id, path, action, old_content, new_content
+        )
+
+    def get_session_file_changes(self, session_id: str, limit: int = 50) -> List[Dict[str, Any]]:
+        """获取会话的文件变更"""
+        raw_changes = self._store.get_session_file_changes(session_id, limit)
+        return [
+            {
+                'id': change['id'],
+                'path': change['path'],
+                'action': change['action'],
+                'old_content': change['old_content'],
+                'new_content': change['new_content'],
+                'timestamp': change['created_at'],
+            }
+            for change in raw_changes
+        ]
+
+    def save_session_collab_event(
+        self,
+        session_id: str,
+        event_type: str,
+        content: str = "",
+        data: Dict[str, Any] = None
+    ) -> str:
+        """保存会话的协作事件到数据库"""
+        return self._store.save_session_collab_event(
+            session_id, event_type, content, data
+        )
+
+    def get_session_collab_events(self, session_id: str, limit: int = 100) -> List[Dict[str, Any]]:
+        """获取会话的协作事件"""
+        return self._store.get_session_collab_events(session_id, limit)
+
+    def save_session_hook_event(
+        self,
+        session_id: str,
+        event_type: str,
+        level: str,
+        hook: str,
+        message: str,
+        skill: str,
+        data: Dict[str, Any] = None
+    ) -> str:
+        """保存会话的 Hook 事件到数据库"""
+        return self._store.save_session_hook_event(
+            session_id, event_type, level, hook, message, skill, data
+        )
+
+    def get_session_hook_events(self, session_id: str, limit: int = 100) -> List[Dict[str, Any]]:
+        """获取会话的 Hook 事件"""
+        return self._store.get_session_hook_events(session_id, limit)
