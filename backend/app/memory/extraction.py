@@ -1,8 +1,6 @@
 """
 智能记忆提取器 - Smart Memory Extractor
 
-相比旧版（仅从 reflection 提取），新版本：
-
 1. 主动提取 (Proactive Extraction)
    - 从用户消息中提取偏好、约束、项目信息
    - 从工具执行结果中提取成功模式
@@ -35,12 +33,11 @@ from dataclasses import dataclass
 # ── 记忆类型定义 ─────────────────────────────────────────────────────────────
 
 MEMORY_TYPES = {
-    "user_profile": "用户身份、能力、偏好与约束",
     "project_knowledge": "项目背景、架构、技术栈与业务规则",
-    "decision": "关键决策及其背景和原因",
-    "pattern_success": "成功的操作模式和步骤",
     "pattern_error": "失败教训和避坑指南",
+    "pattern_success": "成功的操作模式和步骤",
     "reference": "技术笔记、工具/API 使用方式",
+    "working": "当前工作进展、正在处理的任务状态",
 }
 
 # 记忆提取优先级（数字越大越值得记忆）
@@ -112,43 +109,126 @@ class SmartExtractor:
     def store(self):
         return self._mm.store
 
+    # ── 入口：从会话提取 ─────────────────────────────────────────────────────
+
+    def extract_from_session(self, session_id: str) -> List[Dict[str, Any]]:
+        """从会话中提取记忆。
+
+        Args:
+            session_id: 会话 ID
+
+        Returns:
+            新增的记忆条目列表
+        """
+        print(f"[SmartExtractor] extract_from_session 开始, session_id={session_id}")
+        if not hasattr(self._mm, '_services'):
+            print(f"[SmartExtractor] _mm 没有 _services")
+            return []
+
+        session_mgr = self._mm._services.get("session")
+        if not session_mgr or not hasattr(session_mgr, 'get'):
+            print(f"[SmartExtractor] session_mgr 不存在或没有 get")
+            return []
+
+        session = session_mgr.get(session_id)
+        if not session:
+            print(f"[SmartExtractor] session 不存在, session_id={session_id}")
+            return []
+
+        messages = session_mgr.get_messages(session_id)
+        print(f"[SmartExtractor] 获取到 {len(messages) if messages else 0} 条消息")
+        if not messages:
+            return []
+
+        all_entries = []
+        for msg in messages:
+            if msg.get('role') == 'user':
+                user_msg = msg.get('content', '')
+                tool_result = msg.get('tool_result', '')
+                entries = self.extract_from_conversation(
+                    user_message=user_msg,
+                    tool_result=tool_result,
+                    max_new_memories=2,
+                    session_id=session_id,
+                )
+                all_entries.extend(entries)
+
+        return all_entries
+
     # ── 入口：主动提取 ─────────────────────────────────────────────────────
 
     def extract_from_conversation(
         self,
         user_message: str,
         tool_result: str = "",
+        assistant_response: str = "",
         max_new_memories: int = 3,
+        use_ai: bool = True,
+        session_id: str = None,
     ) -> List[Dict[str, Any]]:
         """对话轮次结束后调用，提取值得记忆的内容。
 
         Args:
             user_message: 用户本轮发送的消息
             tool_result: 工具执行结果（如果有）
+            assistant_response: 助手回复（可选）
             max_new_memories: 最多新增记忆条数（避免污染）
+            use_ai: 是否优先使用 AI 提取（默认 True）
 
         Returns:
             新增的记忆条目列表
         """
+        # 1. 优先使用 AI 提取
+        if use_ai:
+            ai_memories = self._extract_with_ai(
+                user_message=user_message,
+                assistant_response=assistant_response or tool_result,
+                max_memories=max_new_memories,
+                session_id=session_id,
+            )
+
+            if ai_memories:
+                # 过滤掉重复的
+                new_entries = []
+                for mem in ai_memories:
+                    # 检查是否与已有记忆重复
+                    existing = self.store.search_memories(
+                        query=mem["content"][:50],
+                        limit=3,
+                    )
+                    is_dup = False
+                    for exist in existing:
+                        if self._similar(mem["content"], exist.get("content", ""), threshold=0.5):
+                            is_dup = True
+                            break
+                    if not is_dup:
+                        if session_id:
+                            mem["source_session"] = session_id
+                        self.store.save_memory(mem)
+                        new_entries.append(mem)
+                        if len(new_entries) >= max_new_memories:
+                            break
+
+                if new_entries:
+                    self._last_extraction_time = int(time.time() * 1000)
+                    return new_entries
+
+        # 2. 降级使用正则提取
         candidates = []
 
-        # 1. 从用户消息中提取
         if user_message:
             candidates.extend(self._extract_from_text(user_message, "user_message"))
 
-        # 2. 从工具结果中提取（如果有）
         if tool_result:
             candidates = self._deduplicate(candidates, tool_result, "tool_result")
 
-        # 3. 排序并过滤
         candidates.sort(key=lambda c: c.priority, reverse=True)
 
-        # 4. 过滤掉已存在的相似记忆
         new_entries = []
-        for candidate in candidates[:max_new_memories * 2]:  # 多取一些用于去重
+        for candidate in candidates[:max_new_memories * 2]:
             if self._is_duplicate(candidate):
                 continue
-            entry = self._create_memory_entry(candidate)
+            entry = self._create_memory_entry(candidate, session_id)
             self.store.save_memory(entry)
             new_entries.append(entry)
             if len(new_entries) >= max_new_memories:
@@ -328,7 +408,7 @@ class SmartExtractor:
                 return True
         return False
 
-    def _create_memory_entry(self, candidate: ExtractionCandidate) -> Dict[str, Any]:
+    def _create_memory_entry(self, candidate: ExtractionCandidate, session_id: str = None) -> Dict[str, Any]:
         now = int(time.time() * 1000)
         return {
             "id": str(uuid.uuid4()),
@@ -337,6 +417,7 @@ class SmartExtractor:
             "priority": candidate.priority,
             "source": candidate.source,
             "source_type": candidate.memory_type,
+            "source_session": session_id,
             "usage_count": 0,
             "created_at": now,
             "last_accessed": now,
@@ -367,6 +448,187 @@ class SmartExtractor:
             if any(kw.lower() in text_lower for kw in kws):
                 keywords.append(tag)
         return list(set(keywords))
+
+    def _extract_with_ai(self, user_message: str, assistant_response: str = "", max_memories: int = 5, session_id: str = None) -> List[Dict[str, Any]]:
+        """使用 AI (memory-expert SubAgent) 从对话中提取记忆。
+
+        Args:
+            user_message: 用户消息
+            assistant_response: 助手回复（可选，用于获取更多上下文）
+            max_memories: 最多提取的记忆条数
+
+        Returns:
+            提取的记忆条目列表
+        """
+        try:
+            print(f"[SmartExtractor] _extract_with_ai 开始, user_message={user_message[:50]}...")
+            from app.core.sub_agent import SubAgent
+        except ImportError:
+            print(f"[SmartExtractor] 无法导入 SubAgent")
+            return []
+
+        # 构建提示
+        conversation = f"""## 用户消息
+{user_message}"""
+        if assistant_response:
+            conversation += f"\n\n## 助手回复\n{assistant_response}"
+
+        task = f"""请分析以下对话，提取值得长期记忆的内容。
+
+{conversation}
+
+请提取最多 {max_memories} 条最有价值的记忆。如果对话中没有值得记忆的内容，请返回空数组 []。"""
+
+        try:
+            # 创建 memory-expert SubAgent
+            agent = SubAgent(
+                agent_id=f"memory_extract_{int(time.time() * 1000)}",
+                role="memory-expert",
+                model="deepseek-chat",
+                max_iterations=1,
+                timeout_seconds=60,
+            )
+            print(f"[SmartExtractor] SubAgent 创建成功")
+
+            # 收集响应：优先取 agent_result 的 fullContent，最后兜底取最后一个文本事件
+            response_text = ""
+            final_result = None
+            for event in agent.run(task):
+                if isinstance(event, str) and event.strip():
+                    try:
+                        import json as json_module
+                        data = json_module.loads(event)
+                        event_type = data.get("type", "")
+                        if event_type == "agent_result":
+                            final_result = data.get("data", {})
+                            response_text = final_result.get("fullContent", "")
+                        elif event_type == "agent_status":
+                            content = data.get("content", "")
+                            if content:
+                                response_text = content
+                    except Exception:
+                        pass
+                elif hasattr(event, "output"):
+                    # Generator 结束时返回 SubAgentResult 对象
+                    final_result = event
+
+            # 兜底：final_result 对象可能有完整输出
+            if final_result and hasattr(final_result, "output") and not response_text:
+                response_text = final_result.output
+            print(f"[SmartExtractor] AI 响应: {response_text[:200] if response_text else '空'}...")
+
+            # 解析 JSON
+            memories = self._parse_ai_response(response_text)
+            return memories
+
+        except Exception as e:
+            print(f"[SmartExtractor] AI 提取失败: {e}")
+            return []
+
+    def _parse_ai_response(self, text: str) -> List[Dict[str, Any]]:
+        """解析 AI 返回的 JSON 记忆列表。"""
+        if not text:
+            return []
+
+        text = text.strip()
+
+        # 尝试提取 JSON 数组
+        patterns = [
+            r'\[[\s\S]*\]',  # 整个数组
+            r'```json\s*([\s\S]+?)\s*```',
+            r'```\s*([\s\S]+?)\s*```',
+        ]
+
+        json_str = None
+        for p in patterns:
+            m = re.search(p, text)
+            if m:
+                json_str = m.group(0) if m.group(0).startswith('[') else m.group(1)
+                break
+
+        if not json_str:
+            return []
+
+        try:
+            items = json.loads(json_str)
+            if not isinstance(items, list):
+                return []
+
+            results = []
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+
+                # 验证必需字段
+                if "content" not in item or "memory_type" not in item:
+                    continue
+
+                # 验证 memory_type 合法
+                mem_type = item.get("memory_type", "")
+                if mem_type not in MEMORY_TYPES:
+                    # 尝试模糊匹配
+                    mem_type = self._map_memory_type(mem_type)
+                    if not mem_type:
+                        continue
+
+                results.append({
+                    "id": str(uuid.uuid4()),
+                    "content": item.get("content", "")[:500],  # 限制长度
+                    "memory_type": mem_type,
+                    "priority": float(item.get("priority", 0.5)),
+                    "tags": item.get("tags", [])[:10],  # 限制标签数量
+                    "source": "ai_extraction",
+                    "source_type": mem_type,
+                    "usage_count": 0,
+                    "created_at": int(time.time() * 1000),
+                    "last_accessed": int(time.time() * 1000),
+                    "is_deleted": False,
+                })
+
+            return results
+
+        except json.JSONDecodeError as e:
+            print(f"[SmartExtractor] JSON 解析失败: {e}, text: {text[:200]}")
+            return []
+
+    def _map_memory_type(self, ai_type: str) -> Optional[str]:
+        """将 AI 返回的类型映射到标准类型。"""
+        ai_type = ai_type.lower().strip()
+
+        # 直接匹配
+        if ai_type in MEMORY_TYPES:
+            return ai_type
+
+        # 模糊匹配
+        mappings = {
+            "user": "user_profile",
+            "profile": "user_profile",
+            "personal": "user_profile",
+            "用户": "user_profile",
+            "project": "project_knowledge",
+            "knowledge": "project_knowledge",
+            "项目": "project_knowledge",
+            "decision": "decision",
+            "决策": "decision",
+            "success": "pattern_success",
+            "成功": "pattern_success",
+            "error": "pattern_error",
+            "failure": "pattern_error",
+            "错误": "pattern_error",
+            "失败": "pattern_error",
+            "reference": "reference",
+            "ref": "reference",
+            "参考": "reference",
+            "working": "working",
+            "work": "working",
+            "工作": "working",
+        }
+
+        for key, value in mappings.items():
+            if key in ai_type:
+                return value
+
+        return None
 
     def batch_extract(self, limit: int = 10) -> int:
         """批量处理未提取的会话（由定时任务调用）。"""

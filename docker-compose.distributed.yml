@@ -1,0 +1,253 @@
+# Docker Compose - 生产级分布式部署配置
+# 包含：
+#   - PostgreSQL（主数据库）
+#   - Redis（多 Agent 共享状态 / SSE 事件总线 / 缓存）
+#   - Nacos（服务注册中心，A2A 分布式模式用）
+#   - Backend 多副本（水平扩展）
+#   - Celery Worker（异步任务处理）
+#   - Frontend
+#   - Nginx（反向代理 + SSL）
+
+version: '3.8'
+
+x-common-env: &common-env
+  TZ: Asia/Shanghai
+  LOG_LEVEL: INFO
+
+services:
+  # ── 数据库 ────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:15-alpine
+    container_name: aiagent-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: aiagent
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?请设置 DB_PASSWORD 环境变量}
+      POSTGRES_DB: aiagent
+      <<: *common-env
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aiagent"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - aiagent-net
+
+  # ── Redis：共享状态 + SSE 事件总线 ────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: aiagent-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru
+    environment:
+      <<: *common-env
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - aiagent-net
+
+  # ── Nacos：服务注册中心（可选，A2A 分布式模式用）────────────────────────
+  nacos:
+    image: nacos/nacos-server:v2.3.2
+    container_name: aiagent-nacos
+    restart: unless-stopped
+    environment:
+      MODE: standalone
+      SPRING_DATASOURCE_PLATFORM: postgres
+      DB_NUM: 1
+      DB_URL: jdbc:postgresql://postgres:5432/nacos?currentSchema=nacos_config
+      DB_USER: aiagent
+      DB_PASSWORD: ${DB_PASSWORD}
+      NACOS_AUTH_ENABLE: true
+      <<: *common-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - nacos_data:/home/nacos/data
+      - nacos_logs:/home/nacos/logs
+    ports:
+      - "8848:8848"
+      - "9848:9848"
+    networks:
+      - aiagent-net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8848/nacos/v1/console/health/readiness"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  # ── 后端 API 服务（多副本，水平扩展）─────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    deploy:
+      replicas: 2
+      resources:
+        limits:
+          cpus: '2'
+          memory: 2G
+        reservations:
+          cpus: '0.5'
+          memory: 512M
+    container_name: aiagent-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://aiagent:${DB_PASSWORD}@postgres:5432/aiagent
+      SECRET_KEY: ${SECRET_KEY:?请设置 SECRET_KEY}
+      LLM_PROVIDER: ${LLM_PROVIDER:-deepseek}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-chat}
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      # Redis：Hook 事件队列
+      REDIS_URL: redis://redis:6379/0
+      # Nacos（可选）
+      NACOS_ADDR: ${NACOS_ADDR:-http://nacos:8848}
+      # AgentScope 模式：local | distributed
+      AGENT_ORCHESTRATOR_MODE: ${AGENT_ORCHESTRATOR_MODE:-local}
+      # SSE 并发数（每副本）
+      SSE_CONCURRENCY_LIMIT: 100
+      <<: *common-env
+    volumes:
+      - uploads:/app/uploads
+      - workspace:/app/workspace
+    ports:
+      - "8000:8000"
+    command: >
+      uvicorn app.main:app
+      --host 0.0.0.0
+      --port 8000
+      --workers 1
+      --limit-concurrency 200
+      --limit-max-requests 10000
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    networks:
+      - aiagent-net
+    profiles:
+      - default
+
+  # ── Celery Worker：异步任务处理（可选）────────────────────────────────
+  celery-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: aiagent-celery-worker
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://aiagent:${DB_PASSWORD}@postgres:5432/aiagent
+      SECRET_KEY: ${SECRET_KEY}
+      REDIS_URL: redis://redis:6379/1
+      <<: *common-env
+    volumes:
+      - uploads:/app/uploads
+      - workspace:/app/workspace
+    command: celery -A app.celery_app worker --loglevel=info --concurrency=4
+    networks:
+      - aiagent-net
+    profiles:
+      - background
+
+  # ── 前端 ──────────────────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: aiagent-frontend
+    restart: unless-stopped
+    environment:
+      NEXT_PUBLIC_API_URL: /api
+      NEXT_PUBLIC_WS_URL: /api
+      NEXT_PUBLIC_NACOS_ADDR: ${NACOS_ADDR:-http://localhost:8848}
+      NODE_ENV: production
+      <<: *common-env
+    networks:
+      - aiagent-net
+    profiles:
+      - default
+
+  # ── Nginx：反向代理 + SSL 终止 ─────────────────────────────────────
+  nginx:
+    image: nginx:alpine
+    container_name: aiagent-nginx
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_started
+      frontend:
+        condition: service_started
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/conf.d:/etc/nginx/conf.d:ro
+      - ./nginx/ssl:/etc/nginx/ssl:ro
+      - certbot_conf:/etc/letsencrypt
+      - certbot_www:/var/www/certbot
+    ports:
+      - "80:80"
+      - "443:443"
+    networks:
+      - aiagent-net
+    profiles:
+      - default
+
+  # ── Certbot：SSL 证书自动续期（可选）─────────────────────────────────
+  certbot:
+    image: certbot/certbot
+    container_name: aiagent-certbot
+    restart: unless-stopped
+    volumes:
+      - ./nginx/ssl:/etc/letsencrypt/live:ro
+      - ./nginx/conf.d:/etc/nginx/conf.d:ro
+      - certbot_www:/var/www/certbot
+      - ./nginx/auto-renew.sh:/auto-renew.sh:ro
+    entrypoint: "/bin/sh -c 'trap exit TERM; while :; do certbot renew; sleep 12h & wait $$!; done'"
+    networks:
+      - aiagent-net
+    profiles:
+      - ssl
+
+networks:
+  aiagent-net:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:
+  nacos_data:
+  nacos_logs:
+  uploads:
+  workspace:
+  certbot_conf:
+  certbot_www:

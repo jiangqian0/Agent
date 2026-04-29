@@ -21,7 +21,7 @@ AsyncSessionLocal: Optional[async_sessionmaker] = None
 
 def _init_engine() -> Optional[AsyncEngine]:
     """Create the async engine. Called once at import time."""
-    global AsyncSessionLocal
+    global _async_engine, AsyncSessionLocal
     try:
         import asyncpg
         settings = get_settings()
@@ -38,6 +38,7 @@ def _init_engine() -> Optional[AsyncEngine]:
             expire_on_commit=False,
             autoflush=False,
         )
+        _async_engine = engine
         logger.info("PostgreSQL async engine created.")
         return engine
     except Exception as e:
@@ -45,7 +46,9 @@ def _init_engine() -> Optional[AsyncEngine]:
         return None
 
 
-async_engine = _init_engine()
+def is_db_available() -> bool:
+    """Check if the database is configured and available."""
+    return _async_engine is not None
 
 
 class Base(DeclarativeBase):
@@ -77,15 +80,28 @@ async def get_db_context() -> AsyncGenerator[AsyncSession, None]:
 
 async def init_db() -> None:
     """Create all tables (PostgreSQL only)."""
-    if async_engine is None:
+    if _async_engine is None:
         logger.info("init_db skipped — no PostgreSQL engine.")
         return
-    async with async_engine.begin() as conn:
+    async with _async_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
 
 async def close_db() -> None:
     """Dispose the engine pool."""
-    if async_engine is not None:
-        await async_engine.dispose()
+    if _async_engine is not None:
+        await _async_engine.dispose()
         logger.info("PostgreSQL engine disposed.")
+
+
+# ── Initialize engine at import time ──────────────────────────────────────────
+_init_engine()
+
+# ── 导入所有 ORM 模型，确保 Base.metadata 注册 ───────────────────────────────
+try:
+    from app.models import knowledge_orm  # noqa: F401
+    from app.models.knowledge_orm import (
+        KnowledgeBase, KBDocument, KBChunk, KBEmbedding,
+    )
+except Exception as e:
+    logger.warning(f"知识库 ORM 模型导入失败: {e}")

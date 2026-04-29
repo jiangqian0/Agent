@@ -73,15 +73,20 @@ export const agentApi = {
 
   chat: async function* (
     request: ChatRequest,
-    onEvent: (event: StreamEvent) => void
+    onEvent: (event: StreamEvent) => void,
+    onError?: (err: Error) => void
   ): AsyncGenerator<StreamEvent> {
     const body = {
       session_id: request.sessionId ?? undefined,
       message: request.message,
       model: request.model ?? undefined,
       agent_slug: request.agentSlug ?? undefined,
+      api_key: request.apiKey ?? undefined,
+      base_url: request.baseUrl ?? undefined,
+      forced_tools: request.forcedTools ?? undefined,
+      knowledge_base_ids: request.knowledgeBaseIds ?? undefined,
     }
-    yield* streamSSE("/chat/stream", body, onEvent)
+    yield* streamSSE("/chat/stream", body, onEvent, onError)
   },
 
   getMessages: (sessionId: string, skip = 0, limit = 50) =>
@@ -99,6 +104,12 @@ export const agentApi = {
   getFileChanges: (sessionId: string) =>
     apiFetch<{ changes: FileChange[] }>(`/sessions/${sessionId}/file-changes`),
 
+  getCollabEvents: (sessionId: string) =>
+    apiFetch<{ events: unknown[]; total: number }>(`/sessions/${sessionId}/collab-events`),
+
+  getHookEvents: (sessionId: string) =>
+    apiFetch<{ events: unknown[]; total: number }>(`/sessions/${sessionId}/hook-events`),
+
   getPersona: (params?: string) =>
     apiFetch<{
       soul: { name: string; content: string }
@@ -108,4 +119,85 @@ export const agentApi = {
 
   getToolWhitelist: (role: string) =>
     apiFetch<ToolWhitelist>(`/skills/whitelist?role=${encodeURIComponent(role)}`),
+
+  confirmCommand: (params: {
+    tool: string
+    instruction: string
+    approved: boolean
+  }) =>
+    apiFetch<{ result: string }>("/confirm-command", {
+      method: "POST",
+      body: JSON.stringify(params),
+    }),
+
+  modeConfirm: (mode: string, approved: boolean) =>
+    apiFetch<{ status: string; mode: string }>(`/mode-confirm?mode=${mode}&approved=${approved}`, {
+      method: "POST",
+    }),
+
+  /** 打断当前正在进行的 Agent 流 */
+  interruptStream: () =>
+    apiFetch<{ status: string }>("/chat/interrupt", { method: "POST" }),
+
+  /** 追加问题（拼接内容继续对话） */
+  appendQuestion: (sessionId: string, message: string, originalMessage: string) =>
+    apiFetch<{ status: string }>("/chat/append", {
+      method: "POST",
+      body: JSON.stringify({ session_id: sessionId, message, original_message: originalMessage }),
+      headers: { "Content-Type": "application/json" },
+    }),
+
+  extractAndForget: () =>
+    apiFetch<void>("/memory/extract/forget", { method: "POST" }),
+
+  /** 手动触发会话记忆提取并返回新增记忆（刷新按钮用） */
+  extractSessionMemories: (sessionId: string) =>
+    apiFetch<{ success: boolean; extracted_count: number; memories: Memory[] }>(
+      `/memory/extract/session?session_id=${sessionId}`,
+      { method: "POST" }
+    ),
+
+  getMemorySettings: (sessionId?: string) =>
+    apiFetch<{
+      extractInterval: number
+      tokenThreshold: number
+      compressionMode: string
+      compressionPrompt: string
+    }>(`/memory/settings${sessionId ? `?session_id=${sessionId}` : ""}`),
+
+  saveMemorySettings: (settings: {
+    extractInterval: number
+    tokenThreshold: number
+      compressionMode: string
+      compressionPrompt: string
+    }, sessionId?: string) =>
+    apiFetch<void>(`/memory/settings${sessionId ? `?session_id=${sessionId}` : ""}`, {
+      method: "POST",
+      body: JSON.stringify(settings),
+      headers: { "Content-Type": "application/json" },
+    }),
+
+  getSessionList: () =>
+    apiFetch<Array<{
+      id: string
+      title: string
+      memoryCount: number
+      lastActiveAt: number
+    }>>("/memory/sessions"),
+
+  getSessionMemories: (sessionId: string) =>
+    apiFetch<Array<{
+      id: string
+      content: string
+      memoryType: string
+      importance: number
+      createdAt: number
+    }>>(`/memory/sessions/${sessionId}/memories`),
+
+  importMemories: (targetSessionId: string | undefined, memoryIds: string[]) =>
+    apiFetch<void>("/memory/import", {
+      method: "POST",
+      body: JSON.stringify({ target_session_id: targetSessionId, memory_ids: memoryIds }),
+      headers: { "Content-Type": "application/json" },
+    }),
 }

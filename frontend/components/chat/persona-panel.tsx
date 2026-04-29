@@ -29,10 +29,13 @@ export function PersonaPanel({ agentSlug }: PersonaPanelProps) {
   const [error, setError] = React.useState<string | null>(null)
   const [activeTab, setActiveTab] = React.useState<TabKey>("Soul（人格）")
   const [lastModified, setLastModified] = React.useState<Record<string, string>>({})
-  const [updated, setUpdated] = React.useState(false) // 触发重新渲染
+  const [updated, setUpdated] = React.useState(false)
+  const [refreshing, setRefreshing] = React.useState(false)
+  const [refreshSuccess, setRefreshSuccess] = React.useState(false)
 
   const load = React.useCallback(async () => {
-    setLoading(true)
+    setRefreshing(true)
+    setRefreshSuccess(false)
     setError(null)
     try {
       const params = agentSlug ? `?agent_slug=${encodeURIComponent(agentSlug)}` : ""
@@ -64,10 +67,12 @@ export function PersonaPanel({ agentSlug }: PersonaPanelProps) {
           content: data.userExperience.content,
         },
       ])
+      setRefreshSuccess(true)
+      setTimeout(() => setRefreshSuccess(false), 2000)
     } catch (e) {
       setError(e instanceof Error ? e.message : "加载失败")
     } finally {
-      setLoading(false)
+      setRefreshing(false)
     }
   }, [agentSlug])
 
@@ -87,9 +92,10 @@ export function PersonaPanel({ agentSlug }: PersonaPanelProps) {
         try {
           const data = JSON.parse(e.data)
           if (data.type === "persona_change") {
-            // 人格文件已变更，重新拉取
-            setUpdated((v) => !v)
-            load()
+            // 仅当变更的 agent_slug 与当前面板一致时才刷新
+            if (data.agent_slug === agentSlug) {
+              load()
+            }
           }
         } catch {
           // ignore parse errors
@@ -121,7 +127,7 @@ export function PersonaPanel({ agentSlug }: PersonaPanelProps) {
     return (
       <div className="flex flex-col h-full">
         <div className="px-3 py-2 border-b flex items-center gap-2 shrink-0">
-          <Badge variant="purple" className="text-xs">人格设定</Badge>
+          <Badge variant="purple" className="text-sm">人格设定</Badge>
         </div>
         <div className="flex-1 flex items-center justify-center">
           <RefreshCw className="h-4 w-4 animate-spin text-muted-foreground" />
@@ -137,7 +143,7 @@ export function PersonaPanel({ agentSlug }: PersonaPanelProps) {
           <Badge variant="purple" className="text-xs">人格设定</Badge>
           <button
             onClick={load}
-            className="ml-auto text-xs text-muted-foreground hover:text-foreground underline"
+            className="ml-auto text-sm text-muted-foreground hover:text-foreground underline"
           >
             重试
           </button>
@@ -157,17 +163,22 @@ export function PersonaPanel({ agentSlug }: PersonaPanelProps) {
         <Badge variant="purple" className="text-xs">人格设定</Badge>
         <div className="flex items-center gap-2">
           {lastModified.soul && (
-            <span className="text-xs text-muted-foreground">
+            <span className="text-sm text-muted-foreground">
               {new Date(lastModified.soul).toLocaleTimeString()}
             </span>
           )}
-          <button
-            onClick={load}
-            className="text-xs text-muted-foreground hover:text-foreground"
-            title="刷新"
-          >
-            <RefreshCw className="h-3 w-3" />
-          </button>
+          {refreshSuccess ? (
+            <span className="text-sm text-green-500">已刷新</span>
+          ) : (
+            <button
+              onClick={load}
+              disabled={refreshing}
+              className="text-sm text-muted-foreground hover:text-foreground disabled:opacity-50"
+              title="刷新"
+            >
+              <RefreshCw className={`h-3 w-3 ${refreshing ? "animate-spin" : ""}`} />
+            </button>
+          )}
         </div>
       </div>
 
@@ -177,7 +188,7 @@ export function PersonaPanel({ agentSlug }: PersonaPanelProps) {
           <button
             key={s.label}
             onClick={() => setActiveTab(s.label as TabKey)}
-            className={`flex-1 flex items-center justify-center gap-1.5 py-2 text-xs border-b-2 transition-colors ${
+            className={`flex-1 flex items-center justify-center gap-1.5 py-2 text-sm border-b-2 transition-colors ${
               activeTab === s.label
                 ? "border-primary text-primary font-medium"
                 : "border-transparent text-muted-foreground hover:text-foreground"
@@ -191,17 +202,17 @@ export function PersonaPanel({ agentSlug }: PersonaPanelProps) {
 
       {/* Content — fills remaining height */}
       {currentSection && (
-        <div className="flex-1 min-h-0 px-3 py-2">
-          <ScrollArea className="h-full">
-            <div className="space-y-2">
-              <div className="flex items-center gap-1 text-xs text-muted-foreground">
+        <div className="flex-1 min-h-0 px-3 py-2 overflow-hidden">
+          <ScrollArea className="h-[calc(100vh-280px)]">
+            <div className="space-y-2 pr-3">
+              <div className="flex items-center gap-1 text-sm text-muted-foreground">
                 {currentSection.icon}
                 <span>{currentSection.label}</span>
               </div>
-              <pre className="text-xs font-mono whitespace-pre-wrap text-muted-foreground leading-relaxed bg-muted rounded-md p-3">
+              <pre className="text-sm font-mono whitespace-pre-wrap text-muted-foreground leading-relaxed bg-muted rounded-md p-3">
                 {currentSection.content || "(未配置)"}
               </pre>
-              <p className="text-xs text-muted-foreground/60 px-1">
+              <p className="text-sm text-muted-foreground/60 px-1">
                 AI 在对话中更新此文件时会自动同步。
               </p>
             </div>

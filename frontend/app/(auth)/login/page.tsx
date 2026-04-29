@@ -38,7 +38,7 @@ export default function LoginPage() {
       const result = await authApi.login(data.username, data.password)
       localStorage.setItem("access_token", result.access_token)
       const user = await authApi.getMe()
-      setUser(user)
+      setUser(user, result.access_token)
       toast.success("登录成功")
       router.push("/dashboard")
     } catch (err) {

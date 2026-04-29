@@ -6,6 +6,7 @@ import subprocess
 from typing import Dict, List, Optional, Any, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+import time
 
 from app.skills.hooks import SkillContext
 
@@ -330,7 +331,12 @@ class SkillEngine:
 
         return info
 
-    def execute_skill(self, skill_name: str, instruction: str, context: Dict[str, Any] = None) -> Dict[str, Any]:
+    def execute_skill(
+        self,
+        skill_name: str,
+        instruction: str,
+        context: Dict[str, Any] = None,
+    ) -> Dict[str, Any]:
         skill = self.get_skill(skill_name)
         if not skill:
             self._emit(SkillLifecycleEvent.EXECUTE_ERROR, {
@@ -348,7 +354,7 @@ class SkillEngine:
         from app.skills.hooks import get_hook_manager
         hook_manager = get_hook_manager()
 
-        # Run before hooks
+        # 执行所有 before hooks
         for hook in hook_manager.get_hooks("before_execute", skill_name):
             hook.func(ctx)
 
@@ -374,13 +380,12 @@ class SkillEngine:
 
         if executor_info["executor_type"] in ["python", "hybrid"]:
             result = self._execute_python_executor(skill.executor_path, instruction, context)
-            if result["success"]:
-                for hook in hook_manager.get_hooks("after_execute", skill_name):
-                    hook.func(ctx, result)
-                self._emit(SkillLifecycleEvent.AFTER_EXECUTE, {
-                    "skill_name": skill_name, "result": result
-                })
-                return result
+            for hook in hook_manager.get_hooks("after_execute", skill_name):
+                hook.func(ctx, result)
+            self._emit(SkillLifecycleEvent.AFTER_EXECUTE, {
+                "skill_name": skill_name, "result": result
+            })
+            return result
 
         if executor_info["executor_type"] in ["cli", "hybrid"]:
             result = self._execute_cli_skill(skill.skill_path, instruction, context)
@@ -395,6 +400,22 @@ class SkillEngine:
             "skill_name": skill_name, "error": "No suitable executor found"
         })
         return result
+
+    def _format_hook_alert_message(self, hook_name: str, ctx: SkillContext) -> str:
+        """格式化 Hook 告警消息"""
+        if hook_name == "fin_dangerous_detector":
+            return f"检测到危险系统操作，匹配模式: {ctx.hook_data.get('dangerous_pattern', '')}"
+        elif hook_name == "pii_detector":
+            items = ctx.hook_data.get("pii_items", [])
+            return f"检测到 {len(items)} 类个人敏感信息: {[i['type'] for i in items]}"
+        elif hook_name == "compliance_doc_checker":
+            keywords = ctx.hook_data.get("compliance_keywords", [])
+            return f"监管合规文档操作，涉及关键词: {keywords}"
+        elif hook_name == "network_request_guard":
+            return "网络请求中检测到敏感凭证字段"
+        elif hook_name == "sensitive_file_guard":
+            return f"访问敏感文件路径，匹配模式: {ctx.hook_data.get('file_pattern', '')}"
+        return ""
 
     def _execute_python_executor(self, executor_path: str, instruction: str, context: Dict[str, Any]) -> Dict[str, Any]:
         try:
@@ -468,5 +489,27 @@ class SkillEngine:
             return {"success": False, "error": str(e)}
 
 
-def get_skill_engine() -> SkillEngine:
-    return SkillEngine.get_instance()
+def get_skill_engine(emit_fn: Callable[[Dict[str, Any]], None] = None) -> SkillEngine:
+    instance = SkillEngine.get_instance()
+    if emit_fn:
+        instance._emit_fn = emit_fn
+        from app.skills.hooks import get_hook_manager
+        get_hook_manager().register_sse_emitter(
+            lambda ev: emit_fn({
+                "type": ev.get("type", "hook_event"),
+                "level": ev.get("level", "info"),
+                "hook": ev.get("hook", ""),
+                "message": ev.get("message", ""),
+                "skill": ev.get("skill", ""),
+                "instruction_preview": ev.get("instruction_preview", ""),
+                "timestamp": time.strftime('%Y-%m-%dT%H:%M:%S'),
+                "success": ev.get("success"),
+                "duration": ev.get("duration"),
+                "warning": ev.get("warning"),
+                "pii_summary": ev.get("pii_summary"),
+                "compliance_keywords": ev.get("compliance_keywords"),
+                "dangerous_pattern": ev.get("dangerous_pattern"),
+                "file_pattern": ev.get("file_pattern"),
+            })
+        )
+    return instance

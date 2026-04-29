@@ -30,9 +30,24 @@ class LLMClient:
         except Exception as e:
             print(f"[LLMClient] Init failed: {e}")
 
+    def get_embedding(self, text: str, model: str = "deepseek-embed") -> Optional[List[float]]:
+        """获取文本的 embedding 向量"""
+        if not self._client:
+            return None
+        try:
+            response = self._client.embeddings.create(
+                model=model,
+                input=text
+            )
+            return response.data[0].embedding
+        except Exception as e:
+            print(f"[LLMClient] Embedding failed: {e}")
+            return None
+
     def chat(
         self,
         messages: List[Dict[str, Any]],
+        model: Optional[str] = None,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
         stream: bool = False
@@ -40,9 +55,11 @@ class LLMClient:
         if not self._client:
             return "[错误] LLM 客户端未初始化"
 
+        effective_model = model or self.model
+
         try:
             response = self._client.chat.completions.create(
-                model=self.model,
+                model=effective_model,
                 messages=messages,
                 temperature=temperature or self.temperature,
                 max_tokens=max_tokens or self.max_tokens,

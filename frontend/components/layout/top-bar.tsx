@@ -1,8 +1,9 @@
 "use client"
 
 import * as React from "react"
-import { useRouter } from "next/navigation"
-import { LogOut, Settings, User as UserIcon } from "lucide-react"
+import Link from "next/link"
+import { usePathname, useRouter } from "next/navigation"
+import { LayoutDashboard, LogOut, Settings, User as UserIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -22,7 +23,9 @@ interface TopBarProps {
 
 export function TopBar({ className }: TopBarProps) {
   const router = useRouter()
+  const pathname = usePathname()
   const { user, clearUser } = useAuthStore()
+  const isChatRoute = pathname?.startsWith("/chat/")
 
   const handleLogout = () => {
     localStorage.removeItem("access_token")
@@ -49,16 +52,29 @@ export function TopBar({ className }: TopBarProps) {
     <header
       className={className}
     >
-      <div className="ml-auto flex items-center gap-3">
+      <div className="flex w-full items-center justify-between gap-3 px-4">
+        {isChatRoute ? (
+          <Button variant="ghost" size="sm" className="gap-1.5 text-muted-foreground" asChild>
+            <Link href="/dashboard">
+              <LayoutDashboard className="h-4 w-4" />
+              工作台
+            </Link>
+          </Button>
+        ) : (
+          <span className="min-w-0 flex-1" aria-hidden />
+        )}
+      <div className="ml-auto flex shrink-0 items-center gap-3">
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" className="flex items-center gap-2 px-2">
               <Avatar className="h-8 w-8">
-                <AvatarFallback className="text-xs">{initials}</AvatarFallback>
+                <AvatarFallback className="text-xs bg-gradient-to-br from-slate-300 to-slate-400 text-slate-700 shadow-sm">
+                  {initials}
+                </AvatarFallback>
               </Avatar>
               <div className="hidden flex-col items-start md:flex">
                 <span className="text-sm font-medium">{user?.fullName || user?.username}</span>
-                <Badge variant="secondary" className="text-xs">
+                <Badge variant="secondary" className="text-xs bg-gradient-to-r from-slate-100 to-slate-200 text-slate-600 border border-slate-300">
                   {roleLabel[user?.role || "user"] || user?.role}
                 </Badge>
               </div>
@@ -87,6 +103,7 @@ export function TopBar({ className }: TopBarProps) {
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+      </div>
       </div>
     </header>
   )

@@ -83,6 +83,79 @@ class AgentConfigResponse(BaseModel):
 
 # ── File helpers ──────────────────────────────────────────────────────────────
 
+def _get_agents_dir() -> str:
+    """获取 Agent 配置目录（相对于 backend/app 目录）"""
+    return os.path.join(os.path.dirname(__file__), "..", "core", "agents")
+
+
+def _load_agents_from_filesystem() -> list[AgentConfigResponse]:
+    """从 core/agents/ 目录加载所有 Agent 配置（不依赖数据库）"""
+    agents_dir = _get_agents_dir()
+    if not os.path.isdir(agents_dir):
+        return []
+
+    results = []
+    for slug in os.listdir(agents_dir):
+        agent_dir = os.path.join(agents_dir, slug)
+        if not os.path.isdir(agent_dir):
+            continue
+
+        meta_path = os.path.join(agent_dir, "agent.json")
+        if os.path.exists(meta_path):
+            try:
+                with open(meta_path, "r", encoding="utf-8") as f:
+                    meta = json.load(f)
+                results.append(AgentConfigResponse(
+                    id=meta.get("id", ""),
+                    name=meta.get("name", slug),
+                    slug=slug,
+                    description=meta.get("description"),
+                    soul=None,
+                    user_context=None,
+                    user_experience=None,
+                    bound_skills=meta.get("bound_skills", []),
+                    bound_mcp_tools=meta.get("bound_mcp_tools", []),
+                    enable_global_fallback=meta.get("enable_global_fallback", True),
+                    config_path=agent_dir,
+                    memory_path=None,
+                    model=None,
+                    temperature=None,
+                    max_iterations=None,
+                    layer="custom",
+                    visibility="shared",
+                    created_by=None,
+                    created_at="",
+                    updated_at="",
+                ))
+            except Exception:
+                pass
+        else:
+            # 无 agent.json 时，仅根据目录名创建基本信息
+            results.append(AgentConfigResponse(
+                id=slug,
+                name=slug.replace("-", " ").replace("_", " ").title(),
+                slug=slug,
+                description=None,
+                soul=None,
+                user_context=None,
+                user_experience=None,
+                bound_skills=[],
+                bound_mcp_tools=[],
+                enable_global_fallback=True,
+                config_path=agent_dir,
+                memory_path=None,
+                model=None,
+                temperature=None,
+                max_iterations=None,
+                layer="custom",
+                visibility="shared",
+                created_by=None,
+                created_at="",
+                updated_at="",
+            ))
+    return results
+
+
 def _save_agent_files(agent_dir: str, config: AgentConfigCreate, config_id: str):
     """Save soul.md, user-context.md, user-experience.md to agent directory."""
     os.makedirs(agent_dir, exist_ok=True)
@@ -121,25 +194,31 @@ async def list_agent_configs(
 ):
     """
     List all agent configs visible to the current user.
-    - System agents: visible to all
-    - Private agents: only visible to creator
-    - Shared agents: visible to all authenticated users
+    - DB available: query from database
+    - DB unavailable: fallback to filesystem (core/agents/)
     """
+    # 文件系统兜底（数据库未配置时）
+    from app.db.session import is_db_available
+    if not is_db_available():
+        print("[AgentConfig] 数据库未配置，从文件系统加载 Agent 列表")
+        return _load_agents_from_filesystem()
+
     try:
-        stmt = select(AgentConfig)
-        result = await db.execute(stmt)
-        all_agents = result.scalars().all()
+        async with db:
+            stmt = select(AgentConfig)
+            result = await db.execute(stmt)
+            all_agents = result.scalars().all()
 
-        visible = []
-        for agent in all_agents:
-            if agent.visibility == AgentVisibility.SYSTEM:
-                visible.append(agent)
-            elif agent.visibility == AgentVisibility.SHARED:
-                visible.append(agent)
-            elif agent.created_by and str(agent.created_by) == current_user["id"]:
-                visible.append(agent)
+            visible = []
+            for agent in all_agents:
+                if agent.visibility == AgentVisibility.SYSTEM:
+                    visible.append(agent)
+                elif agent.visibility == AgentVisibility.SHARED:
+                    visible.append(agent)
+                elif agent.created_by and str(agent.created_by) == current_user["id"]:
+                    visible.append(agent)
 
-        return [_agent_to_response(a) for a in visible]
+            return [_agent_to_response(a) for a in visible]
     except Exception as e:
         import traceback
         traceback.print_exc()

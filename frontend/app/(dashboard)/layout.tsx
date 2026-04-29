@@ -4,33 +4,75 @@ import * as React from "react"
 import { useRouter } from "next/navigation"
 import { Sidebar } from "@/components/layout/sidebar"
 import { TopBar } from "@/components/layout/top-bar"
+import { ResizableSplitter } from "@/components/layout/resizable-splitter"
 import { useAuthStore } from "@/lib/stores/auth-store"
 import { useAgentStore } from "@/lib/stores/model-store"
+import { authApi } from "@/lib/api/auth"
+import { TooltipProvider } from "@/components/ui/tooltip"
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter()
-  const { isAuthenticated } = useAuthStore()
+  const { user, isAuthenticated, setUser, clearUser } = useAuthStore()
   const { currentAgentSlug, setAgentSlug } = useAgentStore()
+  const [isValidating, setIsValidating] = React.useState(true)
 
   React.useEffect(() => {
-    if (!isAuthenticated) {
+    const validateSession = async () => {
+      const storedToken = localStorage.getItem("access_token")
+      if (storedToken && !user) {
+        try {
+          const me = await authApi.getMe()
+          setUser(me, storedToken)
+        } catch {
+          clearUser()
+          localStorage.removeItem("access_token")
+        }
+      } else if (!storedToken) {
+        setIsValidating(false)
+        return
+      }
+      setIsValidating(false)
+    }
+
+    validateSession()
+  }, [])
+
+  React.useEffect(() => {
+    if (!isValidating && !isAuthenticated) {
       router.replace("/login")
     }
-  }, [isAuthenticated, router])
+  }, [isValidating, isAuthenticated, router])
 
-  if (!isAuthenticated) return null
+  if (!isValidating && !isAuthenticated) return null
+
+  if (isValidating) {
+    return (
+      <div className="flex items-center justify-center h-screen">
+        <div className="animate-pulse">加载中...</div>
+      </div>
+    )
+  }
 
   return (
-    <div className="flex h-screen overflow-hidden bg-background">
+    <ResizableSplitter
+      direction="horizontal"
+      side="first"
+      adjustable="first"
+      defaultSize={240}
+      minSize={180}
+      maxSize={400}
+      className="h-screen overflow-hidden"
+      panel={
+        <div className="flex flex-col h-full overflow-hidden">
+          <TopBar className="h-12 border-b shrink-0 bg-card" />
+          <main className="flex-1 min-h-0">{children}</main>
+        </div>
+      }
+    >
       <Sidebar
-        className="hidden md:flex w-64 shrink-0"
         currentAgentSlug={currentAgentSlug}
         onAgentChange={setAgentSlug}
       />
-      <div className="flex flex-1 flex-col overflow-hidden">
-        <TopBar className="h-14 border-b shrink-0" />
-        <main className="flex min-h-0 flex-1 flex-col overflow-hidden">{children}</main>
-      </div>
-    </div>
+    </ResizableSplitter>
   )
 }

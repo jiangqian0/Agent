@@ -1,5 +1,5 @@
 import { create } from "zustand"
-import type { Message, StreamEvent, ToolLog, Memory, FileChange } from "@/lib/types"
+import type { Message, StreamEvent, ToolLog, Memory, FileChange, SubAgentInfo, AgentTransfer, AgentResult } from "@/lib/types"
 
 /** Buffer for the currently-being-streamed thinking text */
 interface ThinkingBuffer {
@@ -19,6 +19,12 @@ interface StreamState {
   toolLogs: ToolLog[]
   memories: Memory[]
   fileChanges: FileChange[]
+  // --- 多 Agent 协作状态（不清空）---
+  collabAgents: SubAgentInfo[]
+  collabTransfers: AgentTransfer[]
+  collabResults: AgentResult[]
+  collabEvents: StreamEvent[]
+  hookEvents: StreamEvent[]
 
   // --- Actions ---
   startTurn: () => string
@@ -31,8 +37,14 @@ interface StreamState {
   addMessage: (msg: Message) => void
   updateMessage: (id: string, updates: Partial<Message>) => void
   appendToolLog: (log: ToolLog) => void
+  updateToolLog: (toolName: string, updates: Partial<ToolLog>) => void
   appendMemory: (mem: Memory) => void
+  setMemories: (mems: Memory[]) => void
   appendFileChange: (fc: FileChange) => void
+  appendCollabAgent: (agent: SubAgentInfo) => void
+  updateCollabAgent: (agentId: string, updates: Partial<SubAgentInfo>) => void
+  appendCollabTransfer: (transfer: AgentTransfer) => void
+  appendCollabResult: (result: AgentResult) => void
   clearCurrentSession: () => void
   setMessages: (msgs: Message[]) => void
 }
@@ -51,6 +63,11 @@ export const useStreamStore = create<StreamState>((set, get) => ({
   toolLogs: [],
   memories: [],
   fileChanges: [],
+  collabAgents: [],
+  collabTransfers: [],
+  collabResults: [],
+  collabEvents: [],
+  hookEvents: [],
 
   startTurn: () => {
     const turnId = newTurnId()
@@ -105,13 +122,67 @@ export const useStreamStore = create<StreamState>((set, get) => ({
   appendToolLog: (log) =>
     set((state) => ({ toolLogs: [...state.toolLogs, log] })),
 
+  updateToolLog: (toolName, updates) =>
+    set((state) => {
+      const idx = state.toolLogs.findLastIndex(
+        (l) => l.toolName === toolName && l.status === "running"
+      )
+      if (idx < 0) return state
+      const updated = [...state.toolLogs]
+      updated[idx] = { ...updated[idx], ...updates }
+      return { toolLogs: updated }
+    }),
+
   // 记忆持久累积
   appendMemory: (mem) =>
     set((state) => ({ memories: [...state.memories, mem] })),
 
+  // 替换记忆列表（刷新用）
+  setMemories: (mems) =>
+    set({ memories: mems }),
+
   // 文件变更持久累积
   appendFileChange: (fc) =>
     set((state) => ({ fileChanges: [...state.fileChanges, fc] })),
+
+  // 协作 Agent 追加/更新（持久累积）
+  appendCollabAgent: (agent) =>
+    set((state) => {
+      const existing = state.collabAgents.findIndex((a) => a.agentId === agent.agentId)
+      if (existing >= 0) {
+        const updated = [...state.collabAgents]
+        updated[existing] = { ...updated[existing], ...agent }
+        return { collabAgents: updated }
+      }
+      return { collabAgents: [...state.collabAgents, agent] }
+    }),
+
+  updateCollabAgent: (agentId, updates) =>
+    set((state) => ({
+      collabAgents: state.collabAgents.map((a) =>
+        a.agentId === agentId ? { ...a, ...updates } : a
+      ),
+    })),
+
+  appendCollabTransfer: (transfer) =>
+    set((state) => ({ collabTransfers: [...state.collabTransfers, transfer] })),
+
+  appendCollabResult: (result: AgentResult) =>
+    set((state) => {
+      const existing = state.collabResults.findIndex((r) => r.agentId === result.agentId)
+      if (existing >= 0) {
+        const updated = [...state.collabResults]
+        updated[existing] = result
+        return { collabResults: updated }
+      }
+      return { collabResults: [...state.collabResults, result] }
+    }),
+  appendCollabEvent: (event: StreamEvent) =>
+    set((state) => ({ collabEvents: [...state.collabEvents, event] })),
+  appendHookEvent: (event: StreamEvent) =>
+    set((state) => ({ hookEvents: [...state.hookEvents, event] })),
+  setCollabEvents: (events: StreamEvent[]) => set({ collabEvents: events }),
+  setHookEvents: (events: StreamEvent[]) => set({ hookEvents: events }),
 
   // 切换会话时全量清空
   clearCurrentSession: () =>
@@ -124,6 +195,11 @@ export const useStreamStore = create<StreamState>((set, get) => ({
       toolLogs: [],
       memories: [],
       fileChanges: [],
+      collabAgents: [],
+      collabTransfers: [],
+      collabResults: [],
+      collabEvents: [],
+      hookEvents: [],
     }),
 
   setMessages: (msgs) => set({ messages: msgs }),

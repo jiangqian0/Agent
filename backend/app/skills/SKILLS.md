@@ -16,13 +16,16 @@
 | docx | Create, read, edit, or manipulate Word documents (.docx files). Includes scripts for unpacking, packing, validating, and converting. | docx/SKILL.md | scripts/ |
 | file-write | Write or create files with specific content. Supports any file type with proper encoding handling. | file-write/SKILL.md | executor.py |
 | frontend-design | Create distinctive, production-grade frontend interfaces with high design quality. | frontend-design/SKILL.md | - |
+| git-operations | Git version control operations including branch management, commits, merging, and conflict resolution. | git-operations/SKILL.md | - |
 | internal-comms | Write all kinds of internal communications (status reports, leadership updates, newsletters, FAQs, incident reports, project updates). | internal-comms/SKILL.md | - |
 | mcp-builder | Guide for creating high-quality MCP (Model Context Protocol) servers that enable LLMs to interact with external services. | mcp-builder/SKILL.md | - |
 | pdf | Reading, extracting, combining, splitting, rotating, watermarking, creating, filling forms, encrypting/decrypting PDFs, and OCR. | pdf/SKILL.md | - |
 | pptx | Create, read, edit, modify, combine, or split .pptx slide decks, pitch decks, presentations. | pptx/SKILL.md | - |
 | search | Web search skill. Supports searching via web search engines like Google, Bing, DuckDuckGo. | search/SKILL.md | executor.py |
+| security-scanner | Code security scanning and vulnerability detection. Detects SQL injection, XSS, command injection, hardcoded secrets, and other security issues. | security-scanner/SKILL.md | - |
 | skill-creator | Create new skills, modify and improve existing skills, and measure skill performance. | skill-creator/SKILL.md | - |
 | slack-gif-creator | Create animated GIFs for Slack using canvas design techniques. | slack-gif-creator/SKILL.md | - |
+| test-generator | Auto-generate unit tests, integration tests, and E2E tests. Supports Python, JavaScript, TypeScript, Go, Rust, Java and more. | test-generator/SKILL.md | - |
 | theme-factory | Design and generate visual themes for applications and websites. | theme-factory/SKILL.md | - |
 | web-artifacts-builder | Build interactive web artifacts including HTML, CSS, JavaScript components and applications. | web-artifacts-builder/SKILL.md | - |
 | webapp-testing | Testing patterns and workflows for web applications including unit, integration, and E2E testing. | webapp-testing/SKILL.md | - |

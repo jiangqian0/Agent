@@ -4,59 +4,63 @@
 
 @layer base {
   :root {
-    --background: 0 0% 100%;
-    --foreground: 222.2 84% 4.9%;
+    /* ── 森林青主题色系 ──────────────────────────────────────────── */
+    --background: 155 30% 98%;
+    --foreground: 155 15% 10%;
     --card: 0 0% 100%;
-    --card-foreground: 222.2 84% 4.9%;
+    --card-foreground: 155 15% 10%;
     --popover: 0 0% 100%;
-    --popover-foreground: 222.2 84% 4.9%;
-    --primary: 221.2 83.2% 53.3%;
-    --primary-foreground: 210 40% 98%;
-    --secondary: 210 40% 96.1%;
-    --secondary-foreground: 222.2 47.4% 11.2%;
-    --muted: 210 40% 96.1%;
-    --muted-foreground: 215.4 16.3% 46.9%;
-    --accent: 210 40% 96.1%;
-    --accent-foreground: 222.2 47.4% 11.2%;
-    --destructive: 0 84.2% 60.2%;
-    --destructive-foreground: 210 40% 98%;
-    --border: 214.3 31.8% 91.4%;
-    --input: 214.3 31.8% 91.4%;
-    --ring: 221.2 83.2% 53.3%;
+    --popover-foreground: 155 15% 10%;
+    /* 主色：森林青（去除刺眼蓝，改用沉稳绿） */
+    --primary: 158 55% 28%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 155 18% 95%;
+    --secondary-foreground: 155 15% 20%;
+    --muted: 155 14% 93%;
+    --muted-foreground: 155 10% 42%;
+    --accent: 158 45% 48%;
+    --accent-foreground: 0 0% 100%;
+    --destructive: 0 70% 50%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 155 12% 88%;
+    --input: 155 12% 88%;
+    --ring: 158 55% 28%;
     --radius: 0.5rem;
 
-    --event-thinking: 270 50% 50%;
-    --event-tool-call: 30 80% 55%;
-    --event-tool-result: 30 70% 55%;
-    --event-memory-read: 210 80% 55%;
-    --event-memory-write: 142 60% 45%;
-    --event-file-change: 50 80% 55%;
-    --event-sub-agent: 188 80% 45%;
-    --event-error: 0 72% 51%;
-    --event-complete: 142 70% 45%;
-    --event-metadata: 215 20% 65%;
+    /* ── SSE 事件色 ────────────────────────────────────────────── */
+    --event-thinking: 270 55% 50%;
+    --event-tool-call: 24 90% 55%;
+    --event-tool-result: 24 80% 50%;
+    --event-memory-read: 210 75% 50%;
+    --event-memory-write: 158 45% 38%;
+    --event-file-change: 45 85% 52%;
+    --event-sub-agent: 188 75% 42%;
+    --event-error: 0 72% 50%;
+    --event-complete: 158 45% 38%;
+    --event-metadata: 215 18% 60%;
+    --event-hook: 24 90% 50%;
   }
 
   .dark {
-    --background: 222.2 84% 4.9%;
-    --foreground: 210 40% 98%;
-    --card: 222.2 84% 4.9%;
-    --card-foreground: 210 40% 98%;
-    --popover: 222.2 84% 4.9%;
-    --popover-foreground: 210 40% 98%;
-    --primary: 217.2 91.2% 59.8%;
-    --primary-foreground: 222.2 47.4% 11.2%;
-    --secondary: 217.2 32.6% 17.5%;
-    --secondary-foreground: 210 40% 98%;
-    --muted: 217.2 32.6% 17.5%;
-    --muted-foreground: 215 20.2% 65.1%;
-    --accent: 217.2 32.6% 17.5%;
-    --accent-foreground: 210 40% 98%;
-    --destructive: 0 62.8% 30.6%;
-    --destructive-foreground: 210 40% 98%;
-    --border: 217.2 32.6% 17.5%;
-    --input: 217.2 32.6% 17.5%;
-    --ring: 224.3 76.3% 48%;
+    --background: 155 12% 7%;
+    --foreground: 155 15% 96%;
+    --card: 155 12% 10%;
+    --card-foreground: 155 15% 96%;
+    --popover: 155 12% 10%;
+    --popover-foreground: 155 15% 96%;
+    --primary: 158 55% 52%;
+    --primary-foreground: 155 12% 7%;
+    --secondary: 155 10% 16%;
+    --secondary-foreground: 155 15% 90%;
+    --muted: 155 10% 16%;
+    --muted-foreground: 155 10% 58%;
+    --accent: 158 50% 60%;
+    --accent-foreground: 155 12% 7%;
+    --destructive: 0 68% 52%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 155 10% 20%;
+    --input: 155 10% 20%;
+    --ring: 158 55% 52%;
   }
 }
 
@@ -64,26 +68,164 @@
   * {
     @apply border-border;
   }
+
+  html {
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
   body {
     @apply bg-background text-foreground;
     font-feature-settings: "rlig" 1, "calt" 1;
+    text-rendering: optimizeLegibility;
+  }
+
+  /* 文字选中颜色 */
+  ::selection {
+    background-color: hsl(158 55% 28% / 0.15);
+    color: hsl(158 55% 20%);
+  }
+
+  /* 焦点轮廓 */
+  :focus-visible {
+    outline: 2px solid hsl(var(--ring) / 0.6);
+    outline-offset: 2px;
   }
 }
 
+/* ── 滚动条 ───────────────────────────────────────────────── */
 @layer utilities {
   .scrollbar-thin {
     scrollbar-width: thin;
     scrollbar-color: hsl(var(--border)) transparent;
   }
-  .scrollbar-thin::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
-  }
-  .scrollbar-thin::-webkit-scrollbar-track {
-    background: transparent;
-  }
+  .scrollbar-thin::-webkit-scrollbar { width: 5px; height: 5px; }
+  .scrollbar-thin::-webkit-scrollbar-track { background: transparent; }
   .scrollbar-thin::-webkit-scrollbar-thumb {
     background-color: hsl(var(--border));
-    border-radius: 3px;
+    border-radius: 999px;
+  }
+}
+
+/* ── 阴影系统 ──────────────────────────────────────────────── */
+@layer utilities {
+  /* 柔和卡片阴影 */
+  .shadow-soft {
+    box-shadow: 0 1px 3px 0 hsl(155 15% 80% / 0.4), 0 1px 2px -1px hsl(155 15% 80% / 0.3);
+  }
+
+  /* 悬浮卡片阴影 */
+  .shadow-soft-lg {
+    box-shadow: 0 8px 25px 0 hsl(155 15% 80% / 0.35), 0 2px 6px -2px hsl(155 15% 80% / 0.25);
+    transition: box-shadow 0.2s ease, transform 0.2s ease;
+  }
+  .shadow-soft-lg:hover {
+    box-shadow: 0 12px 32px 0 hsl(155 15% 80% / 0.4), 0 4px 10px -2px hsl(155 15% 80% / 0.3);
+    transform: translateY(-1px);
+  }
+
+  /* 输入框聚焦阴影 */
+  .shadow-input:focus {
+    box-shadow: 0 0 0 3px hsl(var(--primary) / 0.12);
+  }
+}
+
+/* ── 过渡动画 ──────────────────────────────────────────────── */
+@layer utilities {
+  .transition-base {
+    transition: all 0.18s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+}
+
+/* ── 打字光标 ──────────────────────────────────────────────── */
+.typing-cursor::after {
+  content: '|';
+  animation: blink 1s step-end infinite;
+}
+
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+/* ── Markdown 渲染样式 ────────────────────────────────────────── */
+.markdown-body {
+  font-size: 14px;
+  line-height: 1.7;
+  color: hsl(var(--foreground));
+}
+.markdown-body > * + * {
+  margin-top: 0.75em;
+}
+.markdown-body p {
+  margin: 0;
+}
+.markdown-body p + p {
+  margin-top: 0.5em;
+}
+.markdown-body code:not(pre code) {
+  background: hsl(var(--muted));
+  color: hsl(0 72% 45%);
+  padding: 0.15em 0.4em;
+  border-radius: 4px;
+  font-size: 0.875em;
+  font-family: "Fira Code", "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+}
+.markdown-body pre {
+  margin: 0.75em 0;
+  border-radius: 8px;
+}
+.markdown-body pre code {
+  font-family: "Fira Code", "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+}
+.markdown-body a {
+  color: hsl(158 55% 28%);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.markdown-body blockquote {
+  border-left: 3px solid hsl(158 45% 38%);
+  padding-left: 0.75rem;
+  color: hsl(var(--muted-foreground));
+  font-style: italic;
+}
+.markdown-body table {
+  border-collapse: collapse;
+  width: 100%;
+}
+.markdown-body th,
+.markdown-body td {
+  border: 1px solid hsl(var(--border));
+  padding: 0.4em 0.75em;
+  text-align: left;
+}
+.markdown-body th {
+  background: hsl(var(--muted));
+  font-weight: 600;
+}
+.markdown-body hr {
+  border: none;
+  border-top: 1px solid hsl(var(--border));
+  margin: 1em 0;
+}
+.markdown-body img {
+  max-width: 100%;
+  border-radius: 6px;
+}
+
+/* ── 主色调渐变 ────────────────────────────────────────────── */
+@layer utilities {
+  .bg-gradient-primary {
+    background: linear-gradient(135deg, hsl(158 55% 28%) 0%, hsl(158 48% 38%) 50%, hsl(158 45% 48%) 100%);
+  }
+  .text-gradient-primary {
+    background: linear-gradient(135deg, hsl(158 55% 28%), hsl(158 45% 48%));
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    background-clip: text;
+  }
+  .bg-gradient-surface {
+    background: linear-gradient(160deg, hsl(0 0% 100%) 0%, hsl(155 18% 97%) 100%);
   }
 }

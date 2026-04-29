@@ -1,0 +1,12 @@
+{
+  "servers": {
+    "tavily": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@tavily/mcp"],
+      "env": {
+        "TAVILY_API_KEY": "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"
+      }
+    }
+  }
+}
