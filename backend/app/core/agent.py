@@ -58,6 +58,7 @@ class Agent:
         self._pending_tool_action = None
         self._tool_confirm_result = None
         self._mode_confirm_result = None
+        self._mode_confirm_event = None  # 事件驱动，用于无轮询等待确认
         self.tool_log = []
         self.file_changes = []
         self.collab_events = []
@@ -66,7 +67,7 @@ class Agent:
         self.mcp_tools = {}
 
         self.config = {
-            'max_iterations': 15,
+            'max_iterations': 30,
             'max_retries': 1,
             'iteration_timeout': 60,
             'confidence_threshold': 0.8,
@@ -277,6 +278,24 @@ class Agent:
 
         print(f"[Agent] 已加载配置: name={self.name}, soul长度={len(self.soul)}")
 
+    def inject_knowledge_context(self, context: str):
+        """注入知识库检索上下文到 Agent。
+
+        用于 RAG（检索增强生成）：在 run_stream 过程中，
+        将检索到的相关文档片段注入到 system prompt 或工作记忆中。
+        """
+        self._knowledge_context = context
+        if context:
+            print(f"[Agent] 已注入知识库上下文（{len(context)} 字符）")
+
+    def get_knowledge_context(self) -> str:
+        """获取当前注入的知识库上下文"""
+        return getattr(self, "_knowledge_context", "") or ""
+
+    def clear_knowledge_context(self):
+        """清除当前注入的知识库上下文"""
+        self._knowledge_context = ""
+
     def reset_to_default_config(self):
         """重置为主 Agent（main）的配置"""
         self.soul = ""
@@ -391,6 +410,17 @@ class Agent:
                     print(f"[Agent] {path} 不存在，跳过")
             except Exception as e:
                 print(f"[Agent] 加载 {filename} 失败: {e}")
+
+    def _build_system_prompt(self) -> str:
+        """构建系统提示词，包含人格和用户信息"""
+        parts = []
+        if self.soul:
+            parts.append(f"# 角色定义 (SOUL.md)\n{self.soul}")
+        if self.user_profile:
+            parts.append(f"# 用户信息 (USER.md)\n{self.user_profile}")
+        if self.user_experience:
+            parts.append(f"# 交互规则 (USER_EXPERIENCE.md)\n{self.user_experience}")
+        return "\n\n".join(parts) if parts else "你是一个有用的AI助手。"
 
     def _init_llm_client(self):
         """Initialize LLM client via the shared llm/client.py."""
@@ -508,15 +538,18 @@ class Agent:
         except ImportError:
             return []
 
-    def _think(self, prompt: str, system_prompt: str = None) -> str:
+    def _think(self, prompt: str, system_prompt: str = None, include_history: bool = True) -> str:
         """调用 LLM 思考"""
         if not self.client:
             return "[错误] LLM 客户端未初始化"
 
-        messages = []
-        if system_prompt:
-            messages.append({"role": "system", "content": system_prompt})
-        messages.append({"role": "user", "content": prompt})
+        if include_history:
+            messages = self._build_messages_with_history(prompt, system_prompt)
+        else:
+            messages = []
+            if system_prompt:
+                messages.append({"role": "system", "content": system_prompt})
+            messages.append({"role": "user", "content": prompt})
 
         temperature = self._custom_temperature if self._custom_temperature is not None else 0.5
 
@@ -531,16 +564,19 @@ class Agent:
         except Exception as e:
             return f"[思考过程出错] {e}"
 
-    def _think_stream(self, prompt: str, system_prompt: str = None):
+    def _think_stream(self, prompt: str, system_prompt: str = None, include_history: bool = True):
         """流式调用 LLM"""
         if not self.client:
             yield "[错误] LLM 客户端未初始化"
             return
 
-        messages = []
-        if system_prompt:
-            messages.append({"role": "system", "content": system_prompt})
-        messages.append({"role": "user", "content": prompt})
+        if include_history:
+            messages = self._build_messages_with_history(prompt, system_prompt)
+        else:
+            messages = []
+            if system_prompt:
+                messages.append({"role": "system", "content": system_prompt})
+            messages.append({"role": "user", "content": prompt})
 
         temperature = self._custom_temperature if self._custom_temperature is not None else 0.5
 
@@ -612,6 +648,149 @@ class Agent:
         for f in failures:
             result += f"- {f.get('reflection', '')[:80]}...\n"
         return result
+
+    def _build_messages_with_history(
+        self,
+        user_prompt: str,
+        system_prompt: str = None,
+        max_history_tokens: int = 8000,
+    ) -> List[Dict[str, Any]]:
+        """构建带会话历史的消息列表，支持自动压缩。
+
+        从数据库加载会话历史，如果超过 max_history_tokens 阈值则自动压缩。
+        """
+        messages = []
+
+        # 1. 构建基础 system prompt
+        base_system_prompt = system_prompt or self._build_system_prompt()
+
+        # 2. 注入知识库上下文（如果存在）
+        knowledge_context = self.get_knowledge_context()
+        if knowledge_context:
+            base_system_prompt = f"{base_system_prompt}\n\n{knowledge_context}"
+
+        messages.append({"role": "system", "content": base_system_prompt})
+
+        session_id = self.current_session.get('id') if self.current_session else None
+        if not session_id:
+            messages.append({"role": "user", "content": user_prompt})
+            return messages
+
+        history = self.memory.get_session_messages(session_id)
+
+        if history:
+            estimated_tokens = sum(len(m.get('content', '')) // 4 for m in history)
+            if estimated_tokens > max_history_tokens:
+                compaction_result = self._compact_history(history)
+                if compaction_result and compaction_result.get('summary'):
+                    history_text = compaction_result['summary']
+                else:
+                    recent = history[-10:]
+                    history_text = self._format_history_as_text(recent)
+            else:
+                history_text = self._format_history_as_text(history)
+
+            if history_text.strip():
+                messages.append({"role": "system", "content": f"[对话历史]\n{history_text}\n\n---当前对话---"})
+
+        messages.append({"role": "user", "content": user_prompt})
+        return messages
+
+    def _format_history_as_text(self, history: List[Dict[str, Any]]) -> str:
+        """将会话历史格式化为文本"""
+        if not history:
+            return ""
+
+        lines = []
+        for msg in history:
+            role = msg.get('role', 'unknown')
+            content = msg.get('content', '')
+            tool_used = msg.get('tool_used')
+            tool_result = msg.get('tool_result')
+
+            if role == 'user':
+                lines.append(f"[用户]: {content[:200]}")
+            elif role == 'assistant':
+                if tool_used:
+                    lines.append(f"[助手]: 使用工具 {tool_used}")
+                    if tool_result:
+                        lines.append(f"  -> {tool_result[:100]}")
+                elif content:
+                    lines.append(f"[助手]: {content[:200]}")
+
+        return "\n".join(lines[-20:])
+
+    def _compact_history(self, history: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """压缩会话历史"""
+        try:
+            recent_msgs = history[-20:] if len(history) > 20 else history
+            recent_text = self._format_history_as_text(recent_msgs)
+
+            summary_prompt = f"""请简要总结以下对话历史，保留关键信息、决策和结论：
+
+{recent_text}
+
+格式要求：
+- 用简洁的段落描述主要讨论内容
+- 列出关键决定或结论
+- 标注涉及的重要工具或操作
+
+总结："""
+
+            summary = self._think(summary_prompt, system_prompt="你是一个助手，负责总结对话。简洁回答。")
+
+            self.memory.save_memory({
+                'type': 'session_summary',
+                'content': summary,
+                'importance': 3,
+                'tags': ['对话总结', '会话压缩'],
+            })
+
+            return {'summary': summary, 'success': True}
+        except Exception as e:
+            print(f"[Agent] 压缩历史失败: {e}")
+            return {'summary': None, 'success': False}
+
+    def _plan_task(self, user_task: str) -> Dict[str, Any]:
+        """任务规划阶段：将复杂任务分解为步骤计划
+
+        Returns:
+            {
+                "steps": [{"tool": "...", "instruction": "..."}, ...],
+                "summary": "任务概要",
+                "estimated_steps": 3
+            }
+        """
+        prompt = f"""分析以下用户任务，将其分解为具体的执行步骤。
+
+用户任务：{user_task}
+
+要求：
+1. 分析任务类型（创建文件、运行命令、研究分析等）
+2. 确定执行顺序（先创建目录，再写文件，最后运行等）
+3. 识别需要多次执行的重复操作
+4. 考虑依赖关系和最佳顺序
+
+请返回 JSON 格式（只返回 JSON）：
+{{
+    "summary": "任务概要（1-2句话）",
+    "estimated_steps": 预计步骤数,
+    "steps": [
+        {{"tool": "技能名或无", "instruction": "具体执行指令", "reason": "为什么需要这个步骤"}},
+        ...
+    ]
+}}
+"""
+        result = self._think(prompt, system_prompt="你是一个任务规划专家，擅长将复杂任务分解为可执行的步骤。")
+        try:
+            parsed = json.loads(result)
+            return parsed
+        except:
+            return {
+                "summary": user_task[:50],
+                "estimated_steps": 1,
+                "steps": [{"tool": "无", "instruction": user_task, "reason": "直接执行用户任务"}]
+            }
 
     def _parse_json_response(self, text: str) -> Dict[str, Any]:
         """解析 JSON 响应"""
@@ -1433,29 +1612,37 @@ class Agent:
             self._mode_confirm_result = None  # 重置标志
 
             if result == "approved":
-                # 用户确认 → 进入多 Agent 协作模式
-                from app.core.multi_agent_orchestrator import MultiAgentOrchestrator
-                orchestrator = MultiAgentOrchestrator()
+                if selection.mode.value == "sub_agent" or selection.mode.value == "team":
+                    try:
+                        from app.core.multi_agent_orchestrator import MultiAgentOrchestrator
+                        orchestrator = MultiAgentOrchestrator(model=self.model)
 
-                def check_interrupt():
-                    return self._interrupted
+                        def check_interrupt():
+                            return self._interrupted
 
-                mode_info = {
-                    "mode": selection.mode.value,
-                    "suggested_sub_agents": selection.suggested_sub_agents,
-                    "team_members": selection.team_members,
-                    "estimated_time_saved": selection.estimated_time_saved,
-                }
-                for event in orchestrator.run_parallel(user_task, mode_info, check_interrupt):
-                    if self._interrupted:
-                        orchestrator.interrupt()
-                        break
-                    yield event
+                        mode_info = {
+                            "mode": selection.mode.value,
+                            "suggested_sub_agents": selection.suggested_sub_agents,
+                            "team_members": selection.team_members,
+                            "estimated_time_saved": selection.estimated_time_saved,
+                        }
+                        for event in orchestrator.run_parallel(user_task, mode_info, check_interrupt):
+                            if self._interrupted:
+                                orchestrator.interrupt()
+                                break
+                            yield event
 
-                self.memory.increment_task_count(self.current_session['id'], success=True)
-                self.memory.extract_knowledge(self.current_session['id'])
-                return
+                        self.memory.increment_task_count(self.current_session['id'], success=True)
+                        self.memory.extract_knowledge(self.current_session['id'])
+                        return
+                    except Exception as e:
+                        print(f"[Agent] 多Agent模式启动失败，回退到单Agent: {e}")
+                # 回退到单Agent模式继续下方循环
             # else: 用户拒绝或超时 → 回退单 Agent 模式，继续下方循环
+
+        # ── 任务规划阶段（暂时禁用，防止同步阻塞）─────────────────────
+        # _plan_task 使用同步 _think() 会阻塞生成器，导致界面卡死
+        # 如需启用，应改为异步版本
 
         # ── 原 ReAct 主循环（单 Agent 模式）──────────────────────────────
         session_id = self.current_session_id
@@ -1758,9 +1945,29 @@ class Agent:
                         self._emit_persona_change(persona_field, getattr(self, persona_field))
                         print(f"[Agent] 人格文件已更新并通知前端: {persona_field}")
 
-                if not reflection.get('task_complete', False):
+                is_action_success = reflection.get('is_success', False)
+                if not is_action_success:
                     consecutive_failures += 1
-                    yield f"{{\"type\": \"thinking\", \"content\": {json.dumps(f'部分完成，继续执行下一步... (连续未完成: {consecutive_failures})')}, \"timestamp\": \"{time.strftime('%Y-%m-%dT%H:%M:%S')}\"}}"
+                    fail_msg = "操作失败 (" + str(consecutive_failures) + "/" + str(self.config.get('consecutive_failures_limit', 3)) + ")..."
+                    fail_json = json.dumps(fail_msg)
+                    ts = time.strftime('%Y-%m-%dT%H:%M:%S')
+                    yield '{"type": "thinking", "content": ' + fail_json + ', "timestamp": "' + ts + '"}'
+                    if self._interrupted:
+                        self._interrupted = False
+                        yield "{\"type\": \"stopped\", \"reason\": \"用户中断\"}"
+                        return
+                    if self._check_iteration_timeout(iter_start_time, iteration_timeout):
+                        result_text = f"[超时] 迭代超时（{iteration_timeout}秒），提前结束。"
+                        yield f"{{\"type\": \"content\", \"content\": {json.dumps(result_text)}, \"timestamp\": \"{time.strftime('%Y-%m-%dT%H:%M:%S')}\"}}"
+                        yield f"{{\"type\": \"complete\", \"content\": {json.dumps(result_text)}, \"success\": false, \"error\": \"iteration_timeout\", \"iterations\": {iteration + 1}, \"timestamp\": \"{time.strftime('%Y-%m-%dT%H:%M:%S')}\"}}"
+                        return
+                    continue
+
+                if not reflection.get('task_complete', False):
+                    part_msg = "部分完成，继续执行下一步..."
+                    part_json = json.dumps(part_msg)
+                    ts = time.strftime('%Y-%m-%dT%H:%M:%S')
+                    yield '{"type": "thinking", "content": ' + part_json + ', "timestamp": "' + ts + '"}'
                     if self._interrupted:
                         self._interrupted = False
                         yield "{\"type\": \"stopped\", \"reason\": \"用户中断\"}"

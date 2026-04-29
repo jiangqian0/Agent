@@ -295,6 +295,38 @@ Agent/
 - `frontend/lib/stores/model-store.ts` — 模型 + Key 状态（含 MODEL_BASE_URLS）
 - `backend/app/api/chat.py` — `_run_with_model` 接收前端 `api_key` + `base_url` 参数
 
+### 9. 知识库 RAG 功能
+
+支持创建知识库、上传文档、自动切片和 RAG 检索，在对话时注入相关上下文：
+
+**核心文件：**
+- `backend/app/api/knowledge.py` — 知识库 CRUD API
+- `backend/app/models/knowledge_orm.py` — 数据库 ORM 模型
+- `backend/app/services/knowledge_retriever.py` — RAG 检索服务
+- `backend/app/api/chat.py` — `_retrieve_knowledge_context()` 注入上下文
+- `frontend/components/chat/knowledge-base-selector.tsx` — 前端知识库选择器
+
+**API 端点：**
+
+| 方法 | 路径 | 描述 |
+|------|------|------|
+| GET | `/api/knowledge` | 列出知识库（分页） |
+| POST | `/api/knowledge` | 创建知识库 |
+| GET | `/api/knowledge/{kbId}` | 获取知识库详情 |
+| PUT | `/api/knowledge/{kbId}` | 更新知识库 |
+| DELETE | `/api/knowledge/{kbId}` | 删除知识库 |
+| POST | `/api/knowledge/{kbId}/upload` | 上传文档 |
+| GET | `/api/knowledge/{kbId}/documents` | 列出文档 |
+| DELETE | `/api/knowledge/{kbId}/documents/{docId}` | 删除文档 |
+| POST | `/api/knowledge/query` | RAG 检索 |
+
+**使用方式：**
+1. 在对话顶部「知识库」下拉菜单选择知识库
+2. 发送消息时自动检索相关切片并注入到 system prompt
+3. Agent 可基于知识库内容准确回答问题
+
+**切片策略：** naive / semantic / recursive / markdown / pdf_heading
+
 ## 快速启动
 
 ### 前置条件

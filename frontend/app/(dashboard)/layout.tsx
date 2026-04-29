@@ -8,6 +8,7 @@ import { ResizableSplitter } from "@/components/layout/resizable-splitter"
 import { useAuthStore } from "@/lib/stores/auth-store"
 import { useAgentStore } from "@/lib/stores/model-store"
 import { authApi } from "@/lib/api/auth"
+import { TooltipProvider } from "@/components/ui/tooltip"
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter()
@@ -56,6 +57,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     <ResizableSplitter
       direction="horizontal"
       side="first"
+      adjustable="first"
       defaultSize={240}
       minSize={180}
       maxSize={400}

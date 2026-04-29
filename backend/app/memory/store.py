@@ -63,9 +63,15 @@ class MemoryStore:
                     summary TEXT,
                     task_count INTEGER DEFAULT 0,
                     success_count INTEGER DEFAULT 0,
-                    is_processed INTEGER DEFAULT 0
+                    is_processed INTEGER DEFAULT 0,
+                    settings TEXT
                 )
             ''')
+
+            try:
+                cursor.execute('ALTER TABLE sessions ADD COLUMN settings TEXT')
+            except:
+                pass
 
             cursor.execute('''
                 CREATE TABLE IF NOT EXISTS reflections (
@@ -400,6 +406,33 @@ class MemoryStore:
             ''', (forget_threshold, threshold_time, forget_usage, threshold_time))
 
             return cursor.rowcount
+
+    def search_memories_by_session(
+        self,
+        session_id: str,
+        limit: int = 100,
+        offset: int = 0
+    ) -> List[Dict[str, Any]]:
+        """获取指定会话的所有记忆"""
+        with self._get_conn() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT * FROM memories
+                WHERE source_session = ? AND is_deleted = 0
+                ORDER BY created_at DESC
+                LIMIT ? OFFSET ?
+            ''', (session_id, limit, offset))
+            rows = cursor.fetchall()
+            results = []
+            for row in rows:
+                result = dict(row)
+                if result.get("tags"):
+                    try:
+                        result["tags"] = json.loads(result["tags"])
+                    except json.JSONDecodeError:
+                        result["tags"] = []
+                results.append(result)
+            return results
 
     def get_memory_stats(self) -> Dict[str, Any]:
         """获取记忆统计"""

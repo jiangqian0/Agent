@@ -43,6 +43,8 @@ export type StreamEventType =
   | "metadata"
   | "needs_confirmation"
   | "mode_selection"
+  | "planning"         // 任务规划中
+  | "plan_ready"       // 任务计划已生成
   | "stopped"          // Agent 被用户打断
   | "hook_performance"
 
@@ -180,6 +182,8 @@ export interface ChatRequest {
   baseUrl?: string
   /** 强制的工具列表（来自用户手动选择） */
   forcedTools?: string[]
+  /** 关联的知识库 ID 列表（用于 RAG） */
+  knowledgeBaseIds?: string[]
 }
 
 export interface ToolWhitelistItem {
@@ -323,4 +327,114 @@ export interface AgentMessage {
   data: Record<string, unknown>
   metadata: Record<string, unknown>
   reply_to: string | null
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 知识库相关类型（RAG）
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * 知识库
+ */
+export interface KnowledgeBase {
+  id: string
+  name: string
+  description?: string
+  chunkStrategy: "naive" | "semantic" | "recursive" | "markdown" | "pdf_heading"
+  chunkSize: number
+  chunkOverlap: number
+  documentCount: number
+  chunkCount: number
+  embeddingUsed?: string  // embedding 模型名称
+  createdAt: number  // 毫秒时间戳
+  updatedAt: number
+}
+
+export interface KnowledgeBaseCreate {
+  name: string
+  description?: string
+  chunkStrategy?: string
+  chunkSize?: number
+  chunkOverlap?: number
+}
+
+export interface KnowledgeBaseUpdate {
+  name?: string
+  description?: string
+  chunkStrategy?: string
+  chunkSize?: number
+  chunkOverlap?: number
+}
+
+export interface KnowledgeBaseListResponse {
+  items: KnowledgeBase[]
+  total: number
+}
+
+/**
+ * 知识库文档
+ */
+export interface KBDocument {
+  id: string
+  kbId: string
+  name: string
+  fileSize: number
+  fileType: string
+  status: "pending" | "processing" | "completed" | "failed"
+  chunkCount: number
+  errorMessage?: string
+  createdAt: number
+}
+
+export interface KBDocumentResponse {
+  id: string
+  kbId: string
+  name: string
+  fileSize: number
+  fileType: string
+  status: "pending" | "processing" | "completed" | "failed"
+  chunkCount: number
+  errorMessage?: string
+  createdAt: number
+}
+
+export interface KBUploadResponse {
+  document: KBDocumentResponse
+  message: string
+}
+
+/**
+ * RAG 检索结果
+ */
+export interface RAGResult {
+  chunkId: string
+  content: string
+  documentId: string
+  documentName: string
+  score: number
+  position: number
+}
+
+export interface RAGQueryRequest {
+  query: string
+  kbIds: string[]
+  topK?: number
+  scoreThreshold?: number
+}
+
+export interface RAGQueryResponse {
+  results: RAGResult[]
+  query: string
+  totalChunksSearched: number
+}
+
+/**
+ * 构建系统提示词函数（后端 Python 函数，前端保留类型供参考）
+ */
+export function buildRagSystemPrompt(context: string): string {
+  return `你是一个智能助手。以下是相关的参考资料：
+
+${context}
+
+请基于上述资料回答用户问题。如果资料中不包含答案，请明确告知，不要编造。`
 }

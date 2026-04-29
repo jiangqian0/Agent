@@ -39,6 +39,7 @@ interface StreamState {
   appendToolLog: (log: ToolLog) => void
   updateToolLog: (toolName: string, updates: Partial<ToolLog>) => void
   appendMemory: (mem: Memory) => void
+  setMemories: (mems: Memory[]) => void
   appendFileChange: (fc: FileChange) => void
   appendCollabAgent: (agent: SubAgentInfo) => void
   updateCollabAgent: (agentId: string, updates: Partial<SubAgentInfo>) => void
@@ -135,6 +136,10 @@ export const useStreamStore = create<StreamState>((set, get) => ({
   // 记忆持久累积
   appendMemory: (mem) =>
     set((state) => ({ memories: [...state.memories, mem] })),
+
+  // 替换记忆列表（刷新用）
+  setMemories: (mems) =>
+    set({ memories: mems }),
 
   // 文件变更持久累积
   appendFileChange: (fc) =>

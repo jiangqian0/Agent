@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Tabs } from "@/components/ui/tabs"
 import { cn } from "@/lib/utils"
+import { useI18n } from "@/lib/stores/i18n-store"
 import type { StreamEvent, SubAgentInfo, AgentTransfer, AgentResult, CollabComplete } from "@/lib/types"
 import { format } from "date-fns"
 
@@ -66,19 +67,19 @@ function parseAgentResult(data: Record<string, unknown>): AgentResult {
   }
 }
 
-const ROLE_LABELS: Record<string, string> = {
-  architect: "架构师",
-  developer: "开发者",
-  reviewer: "审查员",
-  explorer: "探索者",
-  documenter: "文档工程师",
-  planner: "规划师",
-  tester: "测试工程师",
-  security: "安全专家",
-  "data-analyst": "数据分析师",
-  devops: "DevOps工程师",
-  researcher: "研究员",
-  general: "通用助手",
+const ROLE_LABEL_KEYS: Record<string, string> = {
+  architect: "collab_agent_architect",
+  developer: "collab_agent_developer",
+  reviewer: "collab_agent_reviewer",
+  explorer: "collab_agent_explorer",
+  documenter: "collab_agent_documenter",
+  planner: "collab_agent_planner",
+  tester: "collab_agent_tester",
+  security: "collab_agent_security",
+  "data-analyst": "collab_agent_data_analyst",
+  devops: "collab_agent_devops",
+  researcher: "collab_agent_researcher",
+  general: "collab_agent_general",
 }
 
 const STATUS_COLORS: Record<string, string> = {
@@ -90,7 +91,7 @@ const STATUS_COLORS: Record<string, string> = {
   interrupted: "bg-orange-500",
 }
 
-function AgentCard({ agent, currentEvent }: { agent: SubAgentInfo; currentEvent?: StreamEvent }) {
+function AgentCard({ agent, currentEvent, t }: { agent: SubAgentInfo; currentEvent?: StreamEvent; t: (key: string) => string }) {
   const isActive = currentEvent?.type === "agent_status" &&
     (currentEvent.data as Record<string, unknown>)?.agentId === agent.agentId
 
@@ -103,7 +104,7 @@ function AgentCard({ agent, currentEvent }: { agent: SubAgentInfo; currentEvent?
         <span className={cn("h-2 w-2 rounded-full shrink-0", STATUS_COLORS[agent.status] ?? "bg-gray-400")} />
         <span className="font-medium text-sm">{agent.name}</span>
         <Badge variant="outline" className="text-sm ml-auto">
-          {ROLE_LABELS[agent.role] ?? agent.role}
+          {t(ROLE_LABEL_KEYS[agent.role] ?? agent.role)}
         </Badge>
       </div>
 
@@ -115,7 +116,7 @@ function AgentCard({ agent, currentEvent }: { agent: SubAgentInfo; currentEvent?
 
       {isActive && String((currentEvent.data as Record<string, unknown>)?.thinking || "") && (
         <div className="text-sm bg-muted rounded p-2 space-y-1 max-h-24 overflow-y-auto">
-          <div className="text-muted-foreground font-medium">思考中:</div>
+          <div className="text-muted-foreground font-medium">{t("collab_thinking")}</div>
           <div className="italic whitespace-pre-wrap">{String((currentEvent.data as Record<string, unknown>)?.thinking || "")}</div>
         </div>
       )}
@@ -125,7 +126,7 @@ function AgentCard({ agent, currentEvent }: { agent: SubAgentInfo; currentEvent?
           <Badge variant="orange" className="text-sm">
             {String((currentEvent.data as Record<string, unknown>)?.toolName || "")}
           </Badge>
-          <span className="text-muted-foreground">执行中</span>
+          <span className="text-muted-foreground">{t("collab_running")}</span>
         </div>
       )}
 
@@ -137,15 +138,15 @@ function AgentCard({ agent, currentEvent }: { agent: SubAgentInfo; currentEvent?
   )
 }
 
-function TransferItem({ transfer }: { transfer: AgentTransfer }) {
+function TransferItem({ transfer, t }: { transfer: AgentTransfer; t: (key: string) => string }) {
   const [expanded, setExpanded] = React.useState(false)
 
-  const typeLabel: Record<string, string> = {
-    spec: "设计文档",
-    code: "代码",
-    review: "审查结果",
-    summary: "摘要",
-    context: "上下文",
+  const typeLabelKey: Record<string, string> = {
+    spec: "collab_transfer_spec",
+    code: "collab_transfer_code",
+    review: "collab_transfer_review",
+    summary: "collab_transfer_summary",
+    context: "collab_transfer_context",
   }
 
   return (
@@ -155,7 +156,7 @@ function TransferItem({ transfer }: { transfer: AgentTransfer }) {
         <span className="text-muted-foreground">→</span>
         <Badge variant="outline" className="text-sm">{transfer.toAgentId}</Badge>
         <Badge variant="purple" className="text-sm ml-auto">
-          {typeLabel[transfer.dataType] ?? transfer.dataType}
+          {t(typeLabelKey[transfer.dataType] ?? transfer.dataType)}
         </Badge>
       </div>
       <div className="text-sm text-muted-foreground italic truncate">
@@ -170,13 +171,14 @@ function TransferItem({ transfer }: { transfer: AgentTransfer }) {
         onClick={() => setExpanded(!expanded)}
         className="text-sm text-primary hover:underline"
       >
-        {expanded ? "收起" : "查看详情"}
+        {expanded ? t("collab_collapse") : t("collab_view_details")}
       </button>
     </div>
   )
 }
 
 export function CollabPanel({ events, currentEvent }: CollabPanelProps) {
+  const t = useI18n((s) => s.t)
   const [activeTab, setActiveTab] = React.useState("agents")
 
   const state = React.useMemo<CollabState>(() => {
@@ -232,10 +234,10 @@ export function CollabPanel({ events, currentEvent }: CollabPanelProps) {
   return (
     <div className="flex flex-col h-full">
       <div className="px-3 py-2 border-b flex items-center gap-2">
-        <Badge variant="purple" className="text-sm">协作</Badge>
+        <Badge variant="purple" className="text-sm">{t("collab")}</Badge>
         <span className="text-sm text-muted-foreground">
-          {agentList.length} 个 Agent
-          {state.transfers.length > 0 && ` · ${state.transfers.length} 次传输`}
+          {agentList.length} {t("collab_agent_count")}
+          {state.transfers.length > 0 && ` · ${state.transfers.length} ${t("collab_transfer_count")}`}
         </span>
         {isActive && (
           <span className="ml-auto h-2 w-2 rounded-full bg-purple-500 animate-pulse" />
@@ -254,7 +256,7 @@ export function CollabPanel({ events, currentEvent }: CollabPanelProps) {
                   : "text-muted-foreground hover:bg-muted"
               )}
             >
-              状态
+              {t("collab_tab_status")}
             </button>
             <button
               onClick={() => setActiveTab("transfers")}
@@ -265,7 +267,7 @@ export function CollabPanel({ events, currentEvent }: CollabPanelProps) {
                   : "text-muted-foreground hover:bg-muted"
               )}
             >
-              传输 {state.transfers.length > 0 && `(${state.transfers.length})`}
+              {t("collab_tab_transfer")} {state.transfers.length > 0 && `(${state.transfers.length})`}
             </button>
             <button
               onClick={() => setActiveTab("summary")}
@@ -276,7 +278,7 @@ export function CollabPanel({ events, currentEvent }: CollabPanelProps) {
                   : "text-muted-foreground hover:bg-muted"
               )}
             >
-              汇总
+              {t("collab_tab_summary")}
             </button>
           </div>
         </div>
@@ -286,11 +288,11 @@ export function CollabPanel({ events, currentEvent }: CollabPanelProps) {
             <div className="space-y-2">
               {agentList.length === 0 ? (
                 <div className="flex items-center justify-center h-32 text-sm text-muted-foreground">
-                  暂无 Agent 加入协作
+                  {t("collab_no_agents")}
                 </div>
               ) : (
                 agentList.map((agent) => (
-                  <AgentCard key={agent.agentId} agent={agent} currentEvent={currentEvent} />
+                  <AgentCard key={agent.agentId} agent={agent} currentEvent={currentEvent} t={t} />
                 ))
               )}
             </div>
@@ -300,11 +302,11 @@ export function CollabPanel({ events, currentEvent }: CollabPanelProps) {
             <div className="space-y-2">
               {state.transfers.length === 0 ? (
                 <div className="flex items-center justify-center h-32 text-sm text-muted-foreground">
-                  暂无数据传输
+                  {t("collab_no_transfers")}
                 </div>
               ) : (
-                state.transfers.map((t, i) => (
-                  <TransferItem key={i} transfer={t} />
+                state.transfers.map((transfer, i) => (
+                  <TransferItem key={i} transfer={transfer} t={t} />
                 ))
               )}
             </div>
@@ -314,17 +316,17 @@ export function CollabPanel({ events, currentEvent }: CollabPanelProps) {
             <div className="space-y-3">
               {state.results.length > 0 && (
                 <div className="space-y-2">
-                  <div className="text-sm font-medium text-muted-foreground">各 Agent 结果:</div>
+                  <div className="text-sm font-medium text-muted-foreground">{t("collab_agent_results")}</div>
                   {state.results.map((r, i) => (
                     <div key={i} className="border rounded-lg p-2 space-y-1">
                       <div className="flex items-center gap-2 text-sm">
                         <Badge variant="outline" className="text-sm">{r.agentId}</Badge>
-                        <Badge variant="outline" className="text-sm">{ROLE_LABELS[r.role] ?? r.role}</Badge>
+                        <Badge variant="outline" className="text-sm">{t(ROLE_LABEL_KEYS[r.role] ?? r.role)}</Badge>
                         <Badge
                           variant={r.status === "complete" ? "success" : "destructive"}
                           className="text-sm ml-auto"
                         >
-                          {r.status === "complete" ? "完成" : "失败"}
+                          {r.status === "complete" ? t("complete") : t("error")}
                         </Badge>
                         {r.durationMs > 0 && (
                           <span className="text-sm text-muted-foreground ml-auto">
@@ -343,21 +345,21 @@ export function CollabPanel({ events, currentEvent }: CollabPanelProps) {
               {state.collabComplete && (
                 <div className="border border-purple-200 dark:border-purple-800 rounded-lg p-3 space-y-2 bg-purple-50/50 dark:bg-purple-950/20">
                   <div className="flex items-center gap-2">
-                    <Badge variant="purple" className="text-sm">协作完成</Badge>
+                    <Badge variant="purple" className="text-sm">{t("collab_complete_label")}</Badge>
                     <span className="text-sm text-muted-foreground ml-auto">
                       {(state.collabComplete.totalDurationMs / 1000).toFixed(1)}s
                     </span>
                   </div>
                   <div className="text-sm font-medium">{state.collabComplete.summary}</div>
                   <div className="text-sm text-muted-foreground">
-                    共 {state.collabComplete.agents.length} 个 Agent 参与
+                    {t("collab_complete", "")} {state.collabComplete.agents.length} {t("collab_participating")}
                   </div>
                 </div>
               )}
 
               {state.results.length === 0 && !state.collabComplete && (
                 <div className="flex items-center justify-center h-32 text-sm text-muted-foreground">
-                  协作尚未完成
+                  {t("collab_not_complete")}
                 </div>
               )}
             </div>

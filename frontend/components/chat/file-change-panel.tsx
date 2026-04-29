@@ -6,6 +6,7 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { Button } from "@/components/ui/button"
 import { DiffViewer } from "./diff-viewer"
 import { cn } from "@/lib/utils"
+import { useI18n } from "@/lib/stores/i18n-store"
 import type { FileChange } from "@/lib/types"
 import { format } from "date-fns"
 import { FilePlus, FileEdit, FileX } from "lucide-react"
@@ -15,6 +16,7 @@ interface FileChangePanelProps {
 }
 
 export function FileChangePanel({ changes }: FileChangePanelProps) {
+  const t = useI18n((s) => s.t)
   const [selectedChange, setSelectedChange] = React.useState<FileChange | null>(null)
 
   const getChangeIcon = (type: string) => {
@@ -28,9 +30,9 @@ export function FileChangePanel({ changes }: FileChangePanelProps) {
 
   const getChangeBadge = (type: string) => {
     switch (type) {
-      case "create": return { variant: "success" as const, label: "创建" }
-      case "modify": return { variant: "warning" as const, label: "修改" }
-      case "delete": return { variant: "destructive" as const, label: "删除" }
+      case "create": return { variant: "success" as const, label: t("confirm_skip", "创建") }
+      case "modify": return { variant: "warning" as const, label: t("edit", "修改") }
+      case "delete": return { variant: "destructive" as const, label: t("delete", "删除") }
       default: return { variant: "outline" as const, label: type }
     }
   }
@@ -38,13 +40,13 @@ export function FileChangePanel({ changes }: FileChangePanelProps) {
   return (
     <div className="flex flex-col h-full">
       <div className="px-3 py-2 border-b flex items-center gap-2">
-        <Badge variant="yellow" className="text-sm">文件</Badge>
-        <span className="text-sm text-muted-foreground">{changes.length} 项变更</span>
+        <Badge variant="yellow" className="text-sm">{t("files")}</Badge>
+        <span className="text-sm text-muted-foreground">{changes.length} {t("complete", "项变更")}</span>
       </div>
       <ScrollArea className="flex-1">
         {changes.length === 0 ? (
           <div className="flex items-center justify-center h-32 text-sm text-muted-foreground">
-            暂无文件变更
+            {t("no_file_changes")}
           </div>
         ) : (
           <div className="p-3 space-y-2">

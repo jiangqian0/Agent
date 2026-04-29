@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { cn } from "@/lib/utils"
+import { useI18n } from "@/lib/stores/i18n-store"
 
 interface ToolItem {
   name: string
@@ -26,6 +27,7 @@ export function ToolSelectorPanel({
   onToolSelected,
   selectedTools,
 }: ToolSelectorPanelProps) {
+  const t = useI18n((s) => s.t)
   const [skills, setSkills] = React.useState<ToolItem[]>([])
   const [loading, setLoading] = React.useState(false)
   const [search, setSearch] = React.useState("")
@@ -95,10 +97,10 @@ export function ToolSelectorPanel({
         <div className="flex items-center justify-between px-4 py-3 border-b">
           <div className="flex items-center gap-2">
             <Wrench className="h-5 w-5 text-primary" />
-            <h2 className="font-semibold">选择工具</h2>
+            <h2 className="font-semibold">{t("tools")}</h2>
             {selectedTools.length > 0 && (
               <Badge variant="secondary" className="ml-2">
-                {selectedTools.length} 已选
+                {selectedTools.length} {t("complete", "已选")}
               </Badge>
             )}
           </div>
@@ -116,7 +118,7 @@ export function ToolSelectorPanel({
           <div className="relative">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <Input
-              placeholder="搜索工具..."
+              placeholder={t("confirm_skip", "搜索工具...")}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               className="pl-9"
@@ -131,7 +133,7 @@ export function ToolSelectorPanel({
             </div>
           ) : filteredSkills.length === 0 ? (
             <div className="text-center py-8 text-muted-foreground">
-              {search ? "没有找到匹配的工具" : "暂无可用工具"}
+              {search ? t("no_matching_tools") : t("no_available_tools")}
             </div>
           ) : (
             <div className="space-y-4">

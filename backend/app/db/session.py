@@ -96,3 +96,12 @@ async def close_db() -> None:
 
 # ── Initialize engine at import time ──────────────────────────────────────────
 _init_engine()
+
+# ── 导入所有 ORM 模型，确保 Base.metadata 注册 ───────────────────────────────
+try:
+    from app.models import knowledge_orm  # noqa: F401
+    from app.models.knowledge_orm import (
+        KnowledgeBase, KBDocument, KBChunk, KBEmbedding,
+    )
+except Exception as e:
+    logger.warning(f"知识库 ORM 模型导入失败: {e}")

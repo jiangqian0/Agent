@@ -97,8 +97,8 @@ async def delete_session(session_id: str):
 @router.get("/{session_id}/memories")
 async def get_session_memories(session_id: str, memory_type: str = None):
     mm = MemoryManager()
-    # Retrieve from persistent memories that mention this session
-    raw = mm.retrieve(session_id, limit=20)
+    # 获取该会话专属的记忆（通过 source_session 字段关联）
+    raw = mm.get_session_memories(session_id)
     if memory_type:
         raw = [m for m in raw if m.get("source_type") == memory_type]
     memories = [

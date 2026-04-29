@@ -84,6 +84,7 @@ export const agentApi = {
       api_key: request.apiKey ?? undefined,
       base_url: request.baseUrl ?? undefined,
       forced_tools: request.forcedTools ?? undefined,
+      knowledge_base_ids: request.knowledgeBaseIds ?? undefined,
     }
     yield* streamSSE("/chat/stream", body, onEvent, onError)
   },
@@ -148,4 +149,55 @@ export const agentApi = {
 
   extractAndForget: () =>
     apiFetch<void>("/memory/extract/forget", { method: "POST" }),
+
+  /** 手动触发会话记忆提取并返回新增记忆（刷新按钮用） */
+  extractSessionMemories: (sessionId: string) =>
+    apiFetch<{ success: boolean; extracted_count: number; memories: Memory[] }>(
+      `/memory/extract/session?session_id=${sessionId}`,
+      { method: "POST" }
+    ),
+
+  getMemorySettings: (sessionId?: string) =>
+    apiFetch<{
+      extractInterval: number
+      tokenThreshold: number
+      compressionMode: string
+      compressionPrompt: string
+    }>(`/memory/settings${sessionId ? `?session_id=${sessionId}` : ""}`),
+
+  saveMemorySettings: (settings: {
+    extractInterval: number
+    tokenThreshold: number
+      compressionMode: string
+      compressionPrompt: string
+    }, sessionId?: string) =>
+    apiFetch<void>(`/memory/settings${sessionId ? `?session_id=${sessionId}` : ""}`, {
+      method: "POST",
+      body: JSON.stringify(settings),
+      headers: { "Content-Type": "application/json" },
+    }),
+
+  getSessionList: () =>
+    apiFetch<Array<{
+      id: string
+      title: string
+      memoryCount: number
+      lastActiveAt: number
+    }>>("/memory/sessions"),
+
+  getSessionMemories: (sessionId: string) =>
+    apiFetch<Array<{
+      id: string
+      content: string
+      memoryType: string
+      importance: number
+      createdAt: number
+    }>>(`/memory/sessions/${sessionId}/memories`),
+
+  importMemories: (targetSessionId: string | undefined, memoryIds: string[]) =>
+    apiFetch<void>("/memory/import", {
+      method: "POST",
+      body: JSON.stringify({ target_session_id: targetSessionId, memory_ids: memoryIds }),
+      headers: { "Content-Type": "application/json" },
+    }),
 }

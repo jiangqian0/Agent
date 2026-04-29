@@ -68,11 +68,13 @@ export function TopBar({ className }: TopBarProps) {
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" className="flex items-center gap-2 px-2">
               <Avatar className="h-8 w-8">
-                <AvatarFallback className="text-xs">{initials}</AvatarFallback>
+                <AvatarFallback className="text-xs bg-gradient-to-br from-slate-300 to-slate-400 text-slate-700 shadow-sm">
+                  {initials}
+                </AvatarFallback>
               </Avatar>
               <div className="hidden flex-col items-start md:flex">
                 <span className="text-sm font-medium">{user?.fullName || user?.username}</span>
-                <Badge variant="secondary" className="text-xs">
+                <Badge variant="secondary" className="text-xs bg-gradient-to-r from-slate-100 to-slate-200 text-slate-600 border border-slate-300">
                   {roleLabel[user?.role || "user"] || user?.role}
                 </Badge>
               </div>

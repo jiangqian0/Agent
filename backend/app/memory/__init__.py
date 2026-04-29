@@ -1,4 +1,5 @@
 import asyncio
+import json
 import time
 import uuid
 from typing import List, Dict, Any, Optional, Callable
@@ -424,9 +425,9 @@ class MemoryManager:
 
     def _on_session_ended(self, event):
         session_id = event.data.get('session_id')
-        if session_id and self._knowledge_extractor:
+        if session_id and self.knowledge_extractor:
             try:
-                self._knowledge_extractor.extract_from_session(session_id)
+                self.knowledge_extractor.extract_from_session(session_id)
             except Exception as e:
                 print(f"[MemoryManager] Knowledge extraction failed: {e}")
 
@@ -446,7 +447,7 @@ class MemoryManager:
     def persistent_memory(self):
         if self._persistent_memory is None:
             from app.memory.persistent_memory import PersistentMemoryManager
-            self._persistent_memory = PersistentMemoryManager(self._config.project_id)
+            self._persistent_memory = PersistentMemoryManager()
         return self._persistent_memory
 
     @property
@@ -511,11 +512,17 @@ class MemoryManager:
         try:
             from app.memory.vector_retrieval import get_vector_service
             vector_service = get_vector_service()
-            loop = asyncio.get_event_loop()
-            results = loop.run_until_complete(
-                vector_service.search_memories(query, limit=limit)
-            )
-            return results
+            import asyncio
+            try:
+                loop = asyncio.get_event_loop()
+                if loop.is_running():
+                    return []
+                results = loop.run_until_complete(
+                    vector_service.search_memories(query, limit=limit)
+                )
+                return results
+            except RuntimeError:
+                return []
         except Exception as e:
             print(f"[MemoryManager] Vector search failed: {e}")
             return []
@@ -667,6 +674,13 @@ class MemoryManager:
                     tags=memory.get('tags', []),
                     confidence=memory.get('confidence', 0.5)
                 )
+                self._store.save_memory({
+                    'content': memory.get('content', ''),
+                    'source_type': memory.get('source_type', 'reference'),
+                    'source_session': session_id,
+                    'tags': memory.get('tags', []),
+                    'confidence': memory.get('confidence', 0.5),
+                })
             return extracted
         return [{'extracted_count': 0}]
 
@@ -688,6 +702,12 @@ class MemoryManager:
             tags=tags,
             confidence=confidence
         )
+        self._store.save_memory({
+            'content': content,
+            'source_type': memory_type,
+            'tags': tags or [],
+            'confidence': confidence,
+        })
         return {
             'id': entry.id,
             'name': entry.name,
@@ -843,3 +863,75 @@ class MemoryManager:
     def get_session_hook_events(self, session_id: str, limit: int = 100) -> List[Dict[str, Any]]:
         """获取会话的 Hook 事件"""
         return self._store.get_session_hook_events(session_id, limit)
+
+    def get_memory_settings(self, session_id: str = None) -> Dict[str, Any]:
+        """获取记忆设置（会话级别或全局）"""
+        if session_id:
+            session = self.get_session(session_id)
+            if session and session.get('settings'):
+                return session['settings']
+        return {
+            'extractInterval': 3,
+            'tokenThreshold': 8000,
+            'compressionMode': 'custom',
+            'compressionPrompt': '只保留关键技术细节，删除一般性讨论和重复内容',
+        }
+
+    def save_memory_settings(self, settings: Dict[str, Any], session_id: str = None) -> bool:
+        """保存记忆设置"""
+        if session_id:
+            session = self.get_session(session_id)
+            if session:
+                with self._store._get_conn() as conn:
+                    cursor = conn.cursor()
+                    cursor.execute(
+                        'UPDATE sessions SET settings = ? WHERE id = ?',
+                        (json.dumps(settings), session_id)
+                    )
+                return True
+        return False
+
+    def get_session_list(self) -> List[Dict[str, Any]]:
+        """获取所有会话列表（带记忆数量）"""
+        sessions = self.list_sessions(limit=100)
+        result = []
+        for sess in sessions:
+            memories = self._store.search_memories_by_session(sess['id'], limit=1000)
+            result.append({
+                'id': sess['id'],
+                'title': sess.get('summary', '无标题会话')[:50] or '无标题会话',
+                'memoryCount': len(memories),
+                'lastActiveAt': sess.get('end_time', sess.get('start_time', 0)),
+            })
+        return result
+
+    def get_session_memories(self, session_id: str) -> List[Dict[str, Any]]:
+        """获取指定会话的所有记忆"""
+        return self._store.search_memories_by_session(session_id, limit=1000)
+
+    def import_memories_from_other_session(
+        self,
+        target_session_id: str = None,
+        memory_ids: List[str] = []
+    ) -> int:
+        """从其他会话导入记忆（复制）"""
+        if not memory_ids:
+            return 0
+
+        imported = 0
+        for memory_id in memory_ids:
+            memory = self._store.get_memory(memory_id)
+            if memory and not memory.get('is_deleted', False):
+                new_memory = {**memory}
+                new_memory['id'] = str(uuid.uuid4())
+                new_memory['session_id'] = target_session_id
+                new_memory['created_at'] = int(time.time() * 1000)
+                new_memory['last_accessed'] = int(time.time() * 1000)
+                new_memory['usage_count'] = 0
+                self._store.save_memory(new_memory)
+                imported += 1
+
+        return imported
+
+
+import json

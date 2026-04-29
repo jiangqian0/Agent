@@ -86,6 +86,24 @@ async def trigger_forgetting():
         return {"success": False, "error": str(e)}
 
 
+@router.post("/extract/session")
+async def extract_session_memories(session_id: str):
+    """手动触发指定会话的记忆提取（刷新按钮）"""
+    try:
+        from app.memory import MemoryManager
+        mm = MemoryManager()
+        extracted = mm.extract_knowledge(session_id)
+        return {
+            "success": True,
+            "extracted_count": len(extracted),
+            "memories": [m.to_dict() if hasattr(m, "to_dict") else m for m in extracted] if extracted else []
+        }
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {"success": False, "error": str(e)}
+
+
 @router.get("/memories/typed")
 async def get_typed_memories(memory_type: str | None = None):
     """按类型获取记忆（支持新的记忆类型）。"""
@@ -118,5 +136,88 @@ async def get_memory_stats():
     try:
         stats = mm.get_memory_stats()
         return {"success": True, "stats": stats}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@router.get("/settings")
+async def get_memory_settings(session_id: str | None = None):
+    """获取记忆设置（会话级别或全局）"""
+    try:
+        from app.memory import MemoryManager
+        mm = MemoryManager()
+        settings = mm.get_memory_settings(session_id)
+        return {"success": True, "settings": settings}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@router.post("/settings")
+async def save_memory_settings(
+    settings: dict,
+    session_id: str | None = None,
+):
+    """保存记忆设置"""
+    try:
+        from app.memory import MemoryManager
+        mm = MemoryManager()
+        mm.save_memory_settings(settings, session_id)
+        return {"success": True}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@router.get("/sessions")
+async def get_session_list():
+    """获取所有会话列表（带记忆数量）"""
+    try:
+        from app.memory import MemoryManager
+        mm = MemoryManager()
+        sessions = mm.get_session_list()
+        return [
+            {
+                "id": s["id"],
+                "title": s.get("title") or "无标题会话",
+                "memoryCount": s.get("memoryCount", 0),
+                "lastActiveAt": s.get("lastActiveAt", 0),
+            }
+            for s in sessions
+        ]
+    except Exception as e:
+        return []
+
+
+@router.get("/sessions/{session_id}/memories")
+async def get_session_memories(session_id: str):
+    """获取指定会话的所有记忆"""
+    try:
+        from app.memory import MemoryManager
+        mm = MemoryManager()
+        memories = mm.get_session_memories(session_id)
+        return [
+            {
+                "id": m["id"],
+                "content": m.get("content", ""),
+                "memoryType": m.get("source_type", "reference"),
+                "importance": m.get("confidence", 0.5),
+                "createdAt": m.get("created_at", 0),
+            }
+            for m in memories
+        ]
+    except Exception as e:
+        return []
+
+
+@router.post("/import")
+async def import_memories(
+    target_session_id: str | None = None,
+    memory_ids: list[str] = [],
+):
+    """从其他会话导入记忆（复制）"""
+    try:
+        from app.memory import MemoryManager
+        mm = MemoryManager()
+        imported = mm.import_memories_from_other_session(target_session_id, memory_ids)
+        return {"success": True, "imported": imported}
     except Exception as e:
         return {"success": False, "error": str(e)}

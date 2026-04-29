@@ -16,10 +16,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from app.core.config import settings
-from app.db.session import async_engine, Base, AsyncSessionLocal
+from app.db.session import _async_engine as async_engine, Base, AsyncSessionLocal
 from sqlalchemy import text
 from app.models.user import Permission, Role, User, UserRole, role_permissions
 from app.models.agent import AgentConfig, AgentVisibility, AgentLayer, SkillRegistry, MCPToolRegistry
+from app.models.knowledge_orm import KnowledgeBase, KBDocument, KBChunk, KBEmbedding  # noqa: F401
 from app.core.security import hash_password
 
 logging.basicConfig(

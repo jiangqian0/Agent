@@ -5,6 +5,8 @@ import { Send, Loader2, Paperclip, Mic, MicOff, X, FileText, Image as ImageIcon 
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
+import { useI18n } from "@/lib/stores/i18n-store"
+import { toast } from "sonner"
 
 interface Attachment {
   id: string
@@ -32,6 +34,7 @@ const ALLOWED_TYPES = [
 ]
 
 export function ChatInput({ onSend, disabled, isStreaming }: ChatInputProps) {
+  const t = useI18n((s) => s.t)
   const [input, setInput] = React.useState("")
   const [attachments, setAttachments] = React.useState<Attachment[]>([])
   const [isRecording, setIsRecording] = React.useState(false)
@@ -91,7 +94,7 @@ export function ChatInput({ onSend, disabled, isStreaming }: ChatInputProps) {
     const newAttachments: Attachment[] = []
     for (const file of files) {
       if (file.size > MAX_FILE_SIZE) {
-        alert(`文件 ${file.name} 超过 10MB 限制`)
+        toast.error(t("file_exceeded_limit", `文件 ${file.name} 超过 10MB 限制`))
         continue
       }
       try {
@@ -156,7 +159,7 @@ export function ChatInput({ onSend, disabled, isStreaming }: ChatInputProps) {
       }, 1000)
     } catch (err) {
       console.error("Failed to start recording:", err)
-      alert("无法访问麦克风，请检查权限设置")
+      toast.error(t("mic_permission_denied"))
     }
   }
 
@@ -194,7 +197,7 @@ export function ChatInput({ onSend, disabled, isStreaming }: ChatInputProps) {
               <span className="text-muted-foreground">{formatBytes(att.size)}</span>
               <button
                 type="button"
-                title="移除附件"
+                title={t("remove_attachment")}
                 onClick={() => removeAttachment(att.id)}
                 className="ml-1 text-muted-foreground hover:text-destructive transition-colors"
               >
@@ -210,8 +213,8 @@ export function ChatInput({ onSend, disabled, isStreaming }: ChatInputProps) {
         <div className="flex items-end gap-1 shrink-0 pb-1">
           {/* 文件上传 */}
           <input
-            aria-label="添加附件"
-            title="添加附件"
+            aria-label={t("add_attachment")}
+            title={t("add_attachment")}
             ref={fileInputRef}
             type="file"
             multiple
@@ -225,7 +228,7 @@ export function ChatInput({ onSend, disabled, isStreaming }: ChatInputProps) {
             size="icon"
             disabled={disabled || isStreaming}
             onClick={() => fileInputRef.current?.click()}
-            title="添加附件"
+            title={t("add_attachment")}
           >
             <Paperclip className="h-4 w-4" />
           </Button>
@@ -237,7 +240,7 @@ export function ChatInput({ onSend, disabled, isStreaming }: ChatInputProps) {
               variant="destructive"
               size="icon"
               onClick={stopRecording}
-              title={`停止录音 (${recordingTime}s)`}
+              title={`${t("stop_recording")} (${recordingTime}s)`}
               className="animate-pulse"
             >
               <MicOff className="h-4 w-4" />
@@ -249,7 +252,7 @@ export function ChatInput({ onSend, disabled, isStreaming }: ChatInputProps) {
               size="icon"
               disabled={disabled || isStreaming}
               onClick={startRecording}
-              title="开始录音"
+              title={t("start_recording")}
             >
               <Mic className="h-4 w-4" />
             </Button>
@@ -263,8 +266,8 @@ export function ChatInput({ onSend, disabled, isStreaming }: ChatInputProps) {
           onKeyDown={handleKeyDown}
           placeholder={
             isRecording
-              ? `录音中... ${recordingTime}s，发送后自动停止`
-              : "输入消息，Shift+Enter 换行，添加附件..."
+              ? `${t("sending", "录音中...")} ${recordingTime}s，${t("confirm_skip", "发送后自动停止")}`
+              : t("input_placeholder")
           }
           disabled={disabled || isStreaming}
           className="min-h-[44px] max-h-[200px] resize-none py-2 rounded-xl border-2 focus:border-primary/50 transition-soft"

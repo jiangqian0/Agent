@@ -149,6 +149,71 @@
   50% { opacity: 0; }
 }
 
+/* ── Markdown 渲染样式 ────────────────────────────────────────── */
+.markdown-body {
+  font-size: 14px;
+  line-height: 1.7;
+  color: hsl(var(--foreground));
+}
+.markdown-body > * + * {
+  margin-top: 0.75em;
+}
+.markdown-body p {
+  margin: 0;
+}
+.markdown-body p + p {
+  margin-top: 0.5em;
+}
+.markdown-body code:not(pre code) {
+  background: hsl(var(--muted));
+  color: hsl(0 72% 45%);
+  padding: 0.15em 0.4em;
+  border-radius: 4px;
+  font-size: 0.875em;
+  font-family: "Fira Code", "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+}
+.markdown-body pre {
+  margin: 0.75em 0;
+  border-radius: 8px;
+}
+.markdown-body pre code {
+  font-family: "Fira Code", "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+}
+.markdown-body a {
+  color: hsl(158 55% 28%);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.markdown-body blockquote {
+  border-left: 3px solid hsl(158 45% 38%);
+  padding-left: 0.75rem;
+  color: hsl(var(--muted-foreground));
+  font-style: italic;
+}
+.markdown-body table {
+  border-collapse: collapse;
+  width: 100%;
+}
+.markdown-body th,
+.markdown-body td {
+  border: 1px solid hsl(var(--border));
+  padding: 0.4em 0.75em;
+  text-align: left;
+}
+.markdown-body th {
+  background: hsl(var(--muted));
+  font-weight: 600;
+}
+.markdown-body hr {
+  border: none;
+  border-top: 1px solid hsl(var(--border));
+  margin: 1em 0;
+}
+.markdown-body img {
+  max-width: 100%;
+  border-radius: 6px;
+}
+
 /* ── 主色调渐变 ────────────────────────────────────────────── */
 @layer utilities {
   .bg-gradient-primary {

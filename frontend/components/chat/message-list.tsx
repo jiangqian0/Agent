@@ -3,6 +3,7 @@
 import * as React from "react"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { MessageItem } from "./message-item"
+import { useI18n } from "@/lib/stores/i18n-store"
 import type { Message } from "@/lib/types"
 
 interface MessageListProps {
@@ -14,6 +15,7 @@ interface MessageListProps {
 }
 
 export function MessageList({ messages, isStreaming, streamingThinking, onScroll, onResend }: MessageListProps) {
+  const t = useI18n((s) => s.t)
   const bottomRef = React.useRef<HTMLDivElement>(null)
 
   React.useEffect(() => {
@@ -30,8 +32,8 @@ export function MessageList({ messages, isStreaming, streamingThinking, onScroll
             </svg>
           </div>
           <div>
-            <p className="text-base font-semibold text-foreground">有什么可以帮你的？</p>
-            <p className="text-sm text-muted-foreground mt-1">输入你的问题，AI 助手会尽力回答</p>
+            <p className="text-base font-semibold text-foreground">{t("empty_messages_title")}</p>
+            <p className="text-sm text-muted-foreground mt-1">{t("empty_messages_subtitle")}</p>
           </div>
         </div>
       ) : (
@@ -42,13 +44,13 @@ export function MessageList({ messages, isStreaming, streamingThinking, onScroll
                 key={msg.id}
                 message={msg}
                 isStreaming={isStreaming && idx === messages.length - 1}
-                streamingThinking={isStreaming && idx === messages.length - 1 ? streamingThinking : undefined}
+                streamingThinking={(isStreaming && idx === messages.length - 1) ? streamingThinking : undefined}
                 onResend={onResend}
               />
             ))}
             {isStreaming && messages.length === 0 && (
               <div className="flex items-center justify-center py-12 text-muted-foreground text-sm">
-                助手正在思考…
+                {t("ai_thinking")}
               </div>
             )}
             <div ref={bottomRef} />

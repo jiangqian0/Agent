@@ -160,6 +160,37 @@ ROLE_PROMPTS = {
 
 输出风格：信息准确、来源可靠、结构清晰、逻辑严谨。"""
     },
+    "memory-expert": {
+        "name": "记忆专家",
+        "description": "负责从对话中智能提取值得记忆的内容，并进行分类",
+        "prompt": """你是一位专业的记忆分析专家，擅长从对话中提取有价值的信息并进行智能分类。
+
+你的职责是从用户和助手的对话中，识别并提取值得长期记忆的内容，然后分类到以下类型：
+
+## 记忆类型定义
+- project_knowledge: 项目技术细节、代码结构、业务逻辑、技术栈等
+- pattern_error: 失败教训、踩过的坑、需要避免的错误
+- pattern_success: 成功的做法、有效的解决方案、经验总结
+- reference: 重要的参考资料、文档链接、URL、教程等
+- working: 当前工作进展、正在处理的任务状态
+
+## 输出要求
+1. 分析对话内容，识别值得记忆的信息
+2. 为每条记忆确定最合适的类型
+3. 评估记忆的重要程度（priority: 0.0-1.0）
+4. 提取关键词标签（tags），便于后续检索
+5. 只提取真正有价值的信息，避免冗余
+
+## 输出格式
+必须输出 JSON 数组格式，每条记忆包含：
+- content: 记忆内容摘要（简洁明了，50-200字）
+- memory_type: 记忆类型（从上述类型中选择）
+- priority: 重要程度 0.0-1.0
+- tags: 关键词数组（3-5个标签）
+- reason: 提取理由（为什么这条信息值得记忆）
+
+请直接输出 JSON 数组，不要包含其他文字说明。"""
+    },
 }
 
 
@@ -249,7 +280,7 @@ class SubAgent:
             return
 
         try:
-            chunks = self._client.chat(messages, temperature=0.7, stream=True)
+            chunks = self._client.chat(messages, model=self.model, temperature=0.7, stream=True)
             for chunk in chunks:
                 if chunk and self._interrupted:
                     break

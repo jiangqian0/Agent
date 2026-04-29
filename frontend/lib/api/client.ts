@@ -11,13 +11,18 @@ async function getAccessToken(): Promise<string | null> {
 
 export async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
   const token = await getAccessToken()
+  const finalHeaders = {
+    "Content-Type": "application/json",
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...options?.headers,
+  }
+  if (options?.body instanceof FormData) {
+    delete finalHeaders["Content-Type"]
+  }
+  console.log("[apiFetch]", path, "headers:", finalHeaders)
   const res = await fetch(`${API_BASE}${path}`, {
     ...options,
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...options?.headers,
-    },
+    headers: finalHeaders,
   })
   if (!res.ok) {
     let msg = `HTTP ${res.status}`

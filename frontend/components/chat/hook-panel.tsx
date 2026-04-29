@@ -4,6 +4,7 @@ import * as React from "react"
 import { Badge } from "@/components/ui/badge"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { cn } from "@/lib/utils"
+import { useI18n } from "@/lib/stores/i18n-store"
 import type { StreamEvent } from "@/lib/types"
 import { format } from "date-fns"
 
@@ -28,18 +29,18 @@ interface HookPanelProps {
   currentEvent?: StreamEvent
 }
 
-const LEVEL_STYLES: Record<string, { bg: string; text: string; label: string }> = {
-  critical: { bg: "bg-red-100 dark:bg-red-950/40", text: "text-red-700 dark:text-red-300", label: "危险" },
-  warning: { bg: "bg-yellow-100 dark:bg-yellow-950/40", text: "text-yellow-700 dark:text-yellow-300", label: "警告" },
-  caution: { bg: "bg-orange-100 dark:bg-orange-950/40", text: "text-orange-700 dark:text-orange-300", label: "注意" },
-  info: { bg: "bg-blue-100 dark:bg-blue-950/40", text: "text-blue-700 dark:text-blue-300", label: "提示" },
+const LEVEL_STYLES: Record<string, { bg: string; text: string; labelKey: string }> = {
+  critical: { bg: "bg-red-100 dark:bg-red-950/40", text: "text-red-700 dark:text-red-300", labelKey: "hook_level_critical" },
+  warning: { bg: "bg-yellow-100 dark:bg-yellow-950/40", text: "text-yellow-700 dark:text-yellow-300", labelKey: "hook_level_warning" },
+  caution: { bg: "bg-orange-100 dark:bg-orange-950/40", text: "text-orange-700 dark:text-orange-300", labelKey: "hook_level_caution" },
+  info: { bg: "bg-blue-100 dark:bg-blue-950/40", text: "text-blue-700 dark:text-blue-300", labelKey: "hook_level_info" },
 }
 
 const ACTION_LABELS: Record<string, string> = {
-  file_write: "文件写入",
-  command_exec: "命令执行",
-  skill_exec: "技能执行",
-  data_modify: "数据修改",
+  file_write: "hook_action_file_write",
+  command_exec: "hook_action_command_exec",
+  skill_exec: "hook_action_skill_exec",
+  data_modify: "hook_action_data_modify",
 }
 
 function parseHookEvent(event: StreamEvent): HookLog | null {
@@ -97,7 +98,7 @@ function parseHookEvent(event: StreamEvent): HookLog | null {
   return null
 }
 
-function HookAlertCard({ log }: { log: HookLog }) {
+function HookAlertCard({ log, t }: { log: HookLog; t: (key: string) => string }) {
   const [expanded, setExpanded] = React.useState(false)
   const style = LEVEL_STYLES[log.level] ?? LEVEL_STYLES.info
   const isActive = true
@@ -105,7 +106,7 @@ function HookAlertCard({ log }: { log: HookLog }) {
   return (
     <div className={cn("rounded-lg border p-3 space-y-2 transition-all", style.bg, isActive && "border-current/30")}>
       <div className="flex items-center gap-2">
-        <Badge variant={LEVEL_STYLES[log.level] ? LEVEL_STYLES[log.level].text as "default" : "outline"} className="text-sm">{style.label}</Badge>
+        <Badge variant={LEVEL_STYLES[log.level] ? LEVEL_STYLES[log.level].text as "default" : "outline"} className="text-sm">{t(style.labelKey)}</Badge>
         <Badge variant="outline" className="text-sm">{log.hook}</Badge>
         <Badge variant="outline" className="text-sm ml-auto">{log.skill}</Badge>
       </div>
@@ -118,7 +119,7 @@ function HookAlertCard({ log }: { log: HookLog }) {
               {item.type} ×{item.count}
             </Badge>
           ))}
-          <Badge variant="orange" className="text-sm">需脱敏审计</Badge>
+          <Badge variant="orange" className="text-sm">{t("hook_pii_audit")}</Badge>
         </div>
       )}
 
@@ -127,7 +128,7 @@ function HookAlertCard({ log }: { log: HookLog }) {
           {log.complianceKeywords.map((kw, i) => (
             <Badge key={i} variant="purple" className="text-sm">{kw}</Badge>
           ))}
-          <Badge variant="destructive" className="text-sm">强监管</Badge>
+          <Badge variant="destructive" className="text-sm">{t("hook_strict_monitoring")}</Badge>
         </div>
       )}
 
@@ -140,7 +141,7 @@ function HookAlertCard({ log }: { log: HookLog }) {
       <div className="flex items-center gap-2 text-sm text-muted-foreground">
         <span>{format(new Date(log.timestamp), "HH:mm:ss")}</span>
         <button onClick={() => setExpanded(!expanded)} className="ml-auto text-primary hover:underline">
-          {expanded ? "收起" : "详情"}
+          {expanded ? t("hook_collapse") : t("hook_view_details")}
         </button>
       </div>
     </div>
@@ -171,6 +172,7 @@ function HookLogCard({ log }: { log: HookLog }) {
 }
 
 export function HookPanel({ events, currentEvent }: HookPanelProps) {
+  const t = useI18n((s) => s.t)
   const [activeTab, setActiveTab] = React.useState("alerts")
 
   const hookLogs = React.useMemo<HookLog[]>(() => {
@@ -193,11 +195,11 @@ export function HookPanel({ events, currentEvent }: HookPanelProps) {
     <div className="flex flex-col h-full">
       <div className="px-3 py-2 border-b flex items-center gap-2">
         <Badge variant={hasCritical ? "destructive" : hasWarning ? "warning" : "info"} className="text-sm">
-          Hook
+          {t("hooks")}
         </Badge>
         <span className="text-sm text-muted-foreground">
-          {hookLogs.length} 条记录
-          {hasCritical && " · 含危险告警"}
+          {hookLogs.length} {t("complete", "条记录")}
+          {hasCritical && ` · ${t("hook_level_critical", "含危险告警")}`}
         </span>
         {(currentEvent?.type === "hook_alert" || currentEvent?.type === "hook_log") && (
           <span className="ml-auto h-2 w-2 rounded-full bg-orange-500 animate-pulse" />
@@ -215,7 +217,7 @@ export function HookPanel({ events, currentEvent }: HookPanelProps) {
                 : "text-muted-foreground hover:bg-muted"
             )}
           >
-            告警 {alerts.length > 0 && `(${alerts.length})`}
+            {t("hook_alert")} {alerts.length > 0 && `(${alerts.length})`}
           </button>
           <button
             onClick={() => setActiveTab("logs")}
@@ -226,7 +228,7 @@ export function HookPanel({ events, currentEvent }: HookPanelProps) {
                 : "text-muted-foreground hover:bg-muted"
             )}
           >
-            日志 {logs.length > 0 && `(${logs.length})`}
+            {t("hook_log")} {logs.length > 0 && `(${logs.length})`}
           </button>
         </div>
       </div>
@@ -236,11 +238,11 @@ export function HookPanel({ events, currentEvent }: HookPanelProps) {
           <div className="space-y-2">
             {alerts.length === 0 ? (
               <div className="flex items-center justify-center h-32 text-sm text-muted-foreground">
-                暂无告警记录
+                {t("hook_no_alerts")}
               </div>
             ) : (
               alerts.map((log) => (
-                <HookAlertCard key={log.id} log={log} />
+                <HookAlertCard key={log.id} log={log} t={t} />
               ))
             )}
           </div>
@@ -250,7 +252,7 @@ export function HookPanel({ events, currentEvent }: HookPanelProps) {
           <div className="space-y-2">
             {logs.length === 0 ? (
               <div className="flex items-center justify-center h-32 text-sm text-muted-foreground">
-                暂无执行日志
+                {t("hook_no_logs")}
               </div>
             ) : (
               logs.map((log) => (

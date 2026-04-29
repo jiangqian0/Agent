@@ -36,15 +36,15 @@ export function StreamIndicator({ thinkingText, onInterrupt }: StreamIndicatorPr
   }
 
   return (
-    <div className="bg-muted/50 border-t border-primary/20">
+    <div className="bg-gradient-to-r from-slate-100 via-slate-50 to-slate-100 border-t border-slate-200">
       <div
         className={cn(
-          "h-4 flex items-center justify-center cursor-ns-resize transition-colors",
-          isDragging ? "bg-primary/20" : "hover:bg-primary/10"
+          "h-4 flex items-center justify-center cursor-ns-resize transition-all duration-200",
+          isDragging ? "bg-slate-200/50" : "hover:bg-slate-200/30"
         )}
         onMouseDown={handleMouseDown}
       >
-        <GripHorizontal className="h-3 w-3 text-muted-foreground/50" />
+        <GripHorizontal className="h-3 w-3 text-slate-400/70" />
       </div>
       <div className="flex items-center gap-3 px-4 py-2">
         <div className="flex gap-1 shrink-0">

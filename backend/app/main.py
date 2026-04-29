@@ -3,7 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from app.api import chat, sessions, skills, memory, mcp, auth, agent_config, files
+from app.api import chat, sessions, skills, memory, mcp, auth, agent_config, files, knowledge
 
 # ─────────────────────────────────────────────────────────────────────────────
 # [标准协议] SSE 事件协议说明
@@ -60,6 +60,7 @@ app.include_router(auth.router, prefix="/api")
 app.include_router(agent_config.router, prefix="/api")
 app.include_router(files.router, prefix="/api")
 app.include_router(admin, prefix="/api")
+app.include_router(knowledge.router, prefix="/api")
 
 
 # ── Global agent state helpers ─────────────────────────────────────────────────
